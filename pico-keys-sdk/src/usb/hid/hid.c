@@ -287,6 +287,8 @@ int (*hid_set_report_cb)(uint8_t, uint8_t, hid_report_type_t, uint8_t const *, u
 // Invoked when received SET_REPORT control request or
 // received data on OUT endpoint ( Report ID = 0, Type = 0 )
 
+extern void vendor_hid_on_report(const uint8_t *report, uint16_t len);
+
 void tud_hid_set_report_cb(uint8_t itf, uint8_t report_id, hid_report_type_t report_type, uint8_t const *buffer, uint16_t bufsize) {
     // This example doesn't use multiple report and report ID
     (void) itf;
@@ -295,6 +297,10 @@ void tud_hid_set_report_cb(uint8_t itf, uint8_t report_id, hid_report_type_t rep
     printf("set_report %d %d %d\n", itf, report_id, report_type);
     if (!hid_set_report_cb || hid_set_report_cb(itf, report_id, report_type, buffer, bufsize) == 0) {
         //usb_rx(itf, buffer, bufsize);
+        if (itf == ITF_HID_VENDOR) {
+            vendor_hid_on_report(buffer, bufsize);
+            return;
+        }
         if (itf == ITF_HID_CTAP) {
             if (bufsize != HID_RPT_SIZE) {
                 return;

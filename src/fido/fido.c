@@ -43,6 +43,7 @@
 #include "hid/ctap_hid.h"
 #include "ctap2_cbor.h"
 #include "credential.h"
+#include "index_store.h"
 #include "version.h"
 #include "crypto_utils.h"
 #include "otp.h"
@@ -535,6 +536,7 @@ void init_fido(void) {
     fido_object_authorization_session_invalidate();
     keydev_unlocked = false;
     scan_all();
+    index_store_migrate_boot();
     credential_migrate_rp_secure();
 #ifdef ENABLE_OTP_APP
     init_otp();

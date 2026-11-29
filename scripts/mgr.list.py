@@ -285,7 +285,7 @@ def parse_index_record(raw: bytes, slot: int) -> IndexEntry:
     username, ip, url, aliases = parse_index_tlv(raw[38:])
     return IndexEntry(
         slot=slot,
-        entry_type=raw[1],
+        entry_type=raw[2],
         record_id=raw[4:36],
         username=username,
         ip=ip,

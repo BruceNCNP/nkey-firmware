@@ -165,6 +165,9 @@ list(APPEND SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/index.c
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/index_store.c
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/defs.c
+    ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/frame64.c
+    ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/proto.c
+    ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/vendor_hid.c
 )
 
 if(ENABLE_OATH_APP)
@@ -207,6 +210,7 @@ endif()
 
 set(INCLUDES ${INCLUDES}
     ${CMAKE_CURRENT_LIST_DIR}/src/fido
+    ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid
 )
 
 if(NOT ESP_PLATFORM)
@@ -381,6 +385,18 @@ if(NOT ESP_PLATFORM)
         endif()
         target_link_libraries(fido_otp_container_test PRIVATE mbedtls)
         add_test(NAME fido_otp_container_test COMMAND fido_otp_container_test)
+
+        add_executable(frame64_test
+            ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/frame64.c
+            ${CMAKE_CURRENT_LIST_DIR}/tests/frame64_test.c
+        )
+        target_include_directories(frame64_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid)
+        if(MSVC)
+            target_compile_options(frame64_test PRIVATE /W4 /WX)
+        else()
+            target_compile_options(frame64_test PRIVATE -Wall -Wextra -Werror)
+        endif()
+        add_test(NAME frame64_test COMMAND frame64_test)
     else()
         target_link_libraries(
             pico_fido

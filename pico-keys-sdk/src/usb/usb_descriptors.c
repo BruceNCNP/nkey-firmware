@@ -86,7 +86,7 @@ uint16_t TUSB_DESC_TOTAL_LEN = TUD_CONFIG_DESC_LEN;
 enum {
     MAX_TUSB_DESC_TOTAL_LEN = (TUD_CONFIG_DESC_LEN
 #ifdef USB_ITF_HID
-    + TUD_HID_INOUT_DESC_LEN + TUD_HID_DESC_LEN
+    + TUD_HID_INOUT_DESC_LEN + TUD_HID_DESC_LEN + TUD_HID_INOUT_DESC_LEN
 #endif
 #ifdef USB_ITF_CCID
     + TUSB_SMARTCARD_CCID_DESC_LEN + TUSB_SMARTCARD_WCID_DESC_LEN
@@ -104,6 +104,25 @@ uint8_t const desc_hid_report[] = {
 uint8_t const desc_hid_report_kb[] = {
     TUD_HID_REPORT_DESC_KEYBOARD(HID_USAGE_PAGE(HID_USAGE_DESKTOP_KEYBOARD), HID_USAGE_MIN(0), HID_USAGE_MAX_N(255,2), HID_LOGICAL_MIN(0), HID_LOGICAL_MAX_N(255, 2), HID_REPORT_COUNT(8), HID_REPORT_SIZE(8), HID_FEATURE( HID_DATA | HID_VARIABLE | HID_ABSOLUTE),)
 };
+/* Custom Vendor HID: Usage Page 0xFF00, 64-byte IN/OUT, no Report ID. */
+uint8_t const desc_hid_report_vendor[] = {
+    0x06, 0x00, 0xFF, /* Usage Page (Vendor-Defined 0xFF00) */
+    0x09, 0x01,       /* Usage (0x01) */
+    0xA1, 0x01,       /* Collection (Application) */
+    0x09, 0x01,       /*   Usage (0x01) */
+    0x15, 0x00,       /*   Logical Minimum (0) */
+    0x26, 0xFF, 0x00, /*   Logical Maximum (255) */
+    0x75, 0x08,       /*   Report Size (8) */
+    0x95, 0x40,       /*   Report Count (64) */
+    0x81, 0x02,       /*   Input (Data,Var,Abs) */
+    0x09, 0x01,       /*   Usage (0x01) */
+    0x15, 0x00,       /*   Logical Minimum (0) */
+    0x26, 0xFF, 0x00, /*   Logical Maximum (255) */
+    0x75, 0x08,       /*   Report Size (8) */
+    0x95, 0x40,       /*   Report Count (64) */
+    0x91, 0x02,       /*   Output (Data,Var,Abs) */
+    0xC0              /* End Collection */
+};
 #endif
 
 enum
@@ -119,6 +138,7 @@ enum
 #ifdef USB_ITF_HID
     EPNUM_HID,
     EPNUM_HID_KB,
+    EPNUM_HID_VENDOR,
 #endif
 #ifdef USB_ITF_LWIP
     EPNUM_LWIP_NOTIF,
@@ -161,6 +181,9 @@ uint8_t const *tud_hid_descriptor_report_cb(uint8_t itf) {
     else if (itf == ITF_HID_KB) {
         return desc_hid_report_kb;
     }
+    else if (itf == ITF_HID_VENDOR) {
+        return desc_hid_report_vendor;
+    }
     return NULL;
 }
 #endif
@@ -181,6 +204,13 @@ void usb_desc_setup(void) {
         const uint8_t desc_kb[] = { TUD_HID_DESCRIPTOR(ITF_KEYBOARD, ITF_KEYBOARD + 5, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_report_kb), (uint8_t)TUSB_DIR_IN_MASK | EPNUM_HID_KB, 16, 5) };
         memcpy(p, desc_kb, sizeof(desc_kb));
         p += sizeof(desc_kb);
+    }
+    if (ITF_VENDOR != ITF_INVALID) {
+        TUSB_DESC_TOTAL_LEN += TUD_HID_INOUT_DESC_LEN;
+        /* bInterval = 1 (1 ms) per custom_vendor_hid.frame.md */
+        const uint8_t desc_v[] = { TUD_HID_INOUT_DESCRIPTOR(ITF_VENDOR, ITF_VENDOR + 5, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_report_vendor), EPNUM_HID_VENDOR, (uint8_t)TUSB_DIR_IN_MASK | EPNUM_HID_VENDOR, CFG_TUD_HID_EP_BUFSIZE, 1) };
+        memcpy(p, desc_v, sizeof(desc_v));
+        p += sizeof(desc_v);
     }
 #endif
 #ifdef USB_ITF_CCID
@@ -344,7 +374,7 @@ uint8_t const *tud_descriptor_bos_cb(void) {
 //--------------------------------------------------------------------+
 
 // array of pointer to string descriptors
-char *string_desc_itf[5] = {0};
+char *string_desc_itf[8] = {0};
 char const *string_desc_arr [] = {
     (const char[]) { 0x09, 0x04 }, // 0: is supported language is English (0x0409)
     "BruceNCNP",                     // 1: Manufacturer
@@ -358,8 +388,10 @@ char const *string_desc_arr [] = {
 #else
     , "CCID Interface"
 #endif
-    , "WebCCID Interface"
-    , "Network Interface"
+    , "WebCCID Interface"   /* 8 */
+    , "Network Interface"   /* 9 */
+    , "Network Interface"   /* 10: LWIP string slot used by usb.c */
+    , "nkey Vendor HID"     /* 11: Custom Vendor HID (Usage Page 0xFF00) */
 };
 
 #ifdef ESP_PLATFORM

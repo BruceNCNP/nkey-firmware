@@ -59,8 +59,8 @@
 enum { ITF_INVALID = 0xFF };
 
 #ifdef USB_ITF_HID
-    extern uint8_t ITF_HID_CTAP, ITF_HID_KB;
-    extern uint8_t ITF_HID, ITF_KEYBOARD;
+    extern uint8_t ITF_HID_CTAP, ITF_HID_KB, ITF_HID_VENDOR;
+    extern uint8_t ITF_HID, ITF_KEYBOARD, ITF_VENDOR;
     extern uint8_t ITF_HID_TOTAL;
 #endif
 

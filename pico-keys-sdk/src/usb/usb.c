@@ -52,10 +52,12 @@ pthread_t hcore0, hcore1;
 #endif
 
 #ifdef USB_ITF_HID
-    uint8_t ITF_HID_CTAP = ITF_INVALID, ITF_HID_KB = ITF_INVALID;
-    uint8_t ITF_HID = ITF_INVALID, ITF_KEYBOARD = ITF_INVALID;
+    uint8_t ITF_HID_CTAP = ITF_INVALID, ITF_HID_KB = ITF_INVALID, ITF_HID_VENDOR = ITF_INVALID;
+    uint8_t ITF_HID = ITF_INVALID, ITF_KEYBOARD = ITF_INVALID, ITF_VENDOR = ITF_INVALID;
     uint8_t ITF_HID_TOTAL = 0;
     extern void hid_init(void);
+    extern void vendor_hid_init(void);
+    extern void vendor_hid_task(void);
 #endif
 
 #ifdef USB_ITF_CCID
@@ -81,7 +83,7 @@ queue_t card_to_usb_q = {0};
 
 #ifndef ENABLE_EMULATION
 extern tusb_desc_device_t desc_device;
-extern char *string_desc_itf[5], *string_desc_arr[];
+extern char *string_desc_itf[8], *string_desc_arr[];
 #endif
 void usb_init(void)
 {
@@ -106,6 +108,8 @@ void usb_init(void)
         enabled_usb_itf = phy_data.enabled_usb_itf;
     }
 #endif
+    /* Phase-1: always expose Custom Vendor HID alongside CTAP/KB when HID is compiled in. */
+    enabled_usb_itf |= PHY_USB_ITF_VENDOR;
 
 #ifdef USB_ITF_HID
     ITF_HID_TOTAL = 0;
@@ -130,6 +134,13 @@ void usb_init(void)
         ITF_KEYBOARD = ITF_TOTAL++;
 #ifndef ENABLE_EMULATION
         string_desc_itf[ITF_TOTAL - 1] = string_desc_arr[7];
+#endif
+    }
+    if (enabled_usb_itf & PHY_USB_ITF_VENDOR) {
+        ITF_HID_VENDOR = ITF_HID_TOTAL++;
+        ITF_VENDOR = ITF_TOTAL++;
+#ifndef ENABLE_EMULATION
+        string_desc_itf[ITF_TOTAL - 1] = string_desc_arr[11];
 #endif
     }
 #endif
@@ -165,6 +176,9 @@ void usb_init(void)
 #ifdef USB_ITF_HID
     if (ITF_HID_TOTAL > 0) {
         hid_init();
+    }
+    if (ITF_HID_VENDOR != ITF_INVALID) {
+        vendor_hid_init();
     }
 #endif
 #ifdef USB_ITF_CCID
@@ -337,6 +351,9 @@ extern void ccid_task(void);
 void usb_task(void) {
 #ifdef USB_ITF_HID
     hid_task();
+    if (ITF_HID_VENDOR != ITF_INVALID) {
+        vendor_hid_task();
+    }
 #endif
 #ifdef ENABLE_EMULATION
     emul_task();

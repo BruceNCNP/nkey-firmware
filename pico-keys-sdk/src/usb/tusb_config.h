@@ -112,7 +112,7 @@ extern "C" {
 #define CFG_TUD_CDC               0
 #define CFG_TUD_MSC               0
 #ifdef USB_ITF_HID
-#define CFG_TUD_HID               2
+#define CFG_TUD_HID               3
 #else
 #define CFG_TUD_HID               0
 #endif

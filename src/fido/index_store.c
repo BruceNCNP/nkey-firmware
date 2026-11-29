@@ -20,6 +20,7 @@
 #include "picokeys.h"
 #include "file.h"
 #include "flash.h"
+#include "version.h"
 #if defined(PICO_PLATFORM)
 #include "bsp/board.h"
 #endif
@@ -123,7 +124,8 @@ bool index_store_parse(const uint8_t *p, uint32_t len, index_rec_t *rec) {
     if (p == NULL || rec == NULL || len < INDEX_HEADER_LEN) {
         return false;
     }
-    if (p[0] != INDEX_VERSION || p[2] != 0x00u || p[3] != 0x00u) {
+    /* New header: [major][minor][entry_type][flags]; flags must be 0. */
+    if (p[3] != 0x00u) {
         return false;
     }
     tlv_len = get_uint16_be(p + 36);
@@ -134,10 +136,10 @@ bool index_store_parse(const uint8_t *p, uint32_t len, index_rec_t *rec) {
     if (!index_store_tlv_ok(p + INDEX_HEADER_LEN, tlv_len)) {
         return false;
     }
-    rec->version = p[0];
-    rec->entry_type = p[1];
-    rec->flags = p[2];
-    rec->reserved = p[3];
+    rec->ver_major = p[0];
+    rec->ver_minor = p[1];
+    rec->entry_type = p[2];
+    rec->flags = p[3];
     memcpy(rec->record_id, p + 4, INDEX_RECORD_ID_LEN);
     rec->tlv_len = tlv_len;
     rec->total = (uint16_t)total;
@@ -230,9 +232,9 @@ int index_store_put(uint8_t entry_type, const uint8_t record_id[INDEX_RECORD_ID_
         }
     }
 
-    buf[0] = INDEX_VERSION;
-    buf[1] = entry_type;
-    buf[2] = 0x00;
+    buf[0] = (uint8_t)PICO_FIDO_VERSION_MAJOR;
+    buf[1] = (uint8_t)PICO_FIDO_VERSION_MINOR;
+    buf[2] = entry_type;
     buf[3] = 0x00;
     memcpy(buf + 4, record_id, INDEX_RECORD_ID_LEN);
     put_uint16_be(tlv_len, buf + 36);
@@ -327,4 +329,57 @@ bool index_store_next(uint16_t start_slot, uint16_t *slot_out, index_rec_t *rec,
         return true;
     }
     return false;
+}
+
+void index_store_migrate_boot(void) {
+    uint16_t slot;
+    bool changed = false;
+
+    for (slot = 0; slot < INDEX_SLOT_MAX; slot++) {
+        file_t *ef;
+        const uint8_t *p;
+        uint32_t size;
+        uint16_t tlv_len;
+        uint32_t total;
+        uint8_t buf[INDEX_RECORD_MAX];
+        int wr;
+
+        ef = file_search(slot_fid(slot));
+        if (!file_has_data(ef)) {
+            continue;
+        }
+        p = file_get_data(ef);
+        size = file_get_size(ef);
+        if (p == NULL || size < INDEX_HEADER_LEN) {
+            continue;
+        }
+        /* Legacy single-byte version at offset 0. No strict header checks. */
+        if (p[0] != INDEX_VERSION_LEGACY) {
+            continue;
+        }
+        tlv_len = get_uint16_be(p + 36);
+        total = (uint32_t)INDEX_HEADER_LEN + tlv_len;
+        if (total > size || total > INDEX_RECORD_MAX) {
+            continue;
+        }
+
+        buf[0] = (uint8_t)PICO_FIDO_VERSION_MAJOR;
+        buf[1] = (uint8_t)PICO_FIDO_VERSION_MINOR;
+        buf[2] = p[1]; /* legacy entry_type */
+        buf[3] = 0x00;
+        memcpy(buf + 4, p + 4, INDEX_RECORD_ID_LEN);
+        put_uint16_be(tlv_len, buf + 36);
+        if (tlv_len > 0) {
+            memcpy(buf + INDEX_HEADER_LEN, p + INDEX_HEADER_LEN, tlv_len);
+        }
+
+        wr = file_put_data(ef, CONST_BYTE_ARRAY(buf, (uint16_t)total));
+        if (wr != PICOKEYS_OK) {
+            continue;
+        }
+        changed = true;
+    }
+    if (changed) {
+        flash_commit();
+    }
 }

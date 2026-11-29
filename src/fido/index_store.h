@@ -30,7 +30,8 @@
 #define INDEX_RECORD_MAX 512u
 #define INDEX_ALIAS_MAX 64u
 
-#define INDEX_VERSION 0x01u
+/* Pre-major.minor header: single-byte INDEX_VERSION at offset 0. */
+#define INDEX_VERSION_LEGACY 0x01u
 
 #define INDEX_TYPE_SSH 0x01u
 #define INDEX_TYPE_PASSWD 0x02u
@@ -51,10 +52,10 @@ enum {
 };
 
 typedef struct {
-    uint8_t version;
+    uint8_t ver_major;
+    uint8_t ver_minor;
     uint8_t entry_type;
     uint8_t flags;
-    uint8_t reserved;
     uint8_t record_id[INDEX_RECORD_ID_LEN];
     uint16_t tlv_len;
     uint16_t total;
@@ -70,6 +71,7 @@ bool index_store_parse(const uint8_t *p, uint32_t len, index_rec_t *rec);
 bool index_store_tlv_ok(const uint8_t *tlv, uint16_t tlv_len);
 bool index_store_next(uint16_t start_slot, uint16_t *slot_out, index_rec_t *rec,
     const uint8_t **raw, uint16_t *raw_len);
+void index_store_migrate_boot(void);
 
 void index_sync_arm(void);
 bool index_sync_allow_write(void);
