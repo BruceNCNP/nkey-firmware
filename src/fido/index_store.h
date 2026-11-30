@@ -30,11 +30,9 @@
 #define INDEX_RECORD_MAX 512u
 #define INDEX_ALIAS_MAX 64u
 
-/* Pre-major.minor header: single-byte INDEX_VERSION at offset 0. */
-#define INDEX_VERSION_LEGACY 0x01u
-
-#define INDEX_TYPE_SSH 0x01u
-#define INDEX_TYPE_PASSWD 0x02u
+/* ssh/passwd entry_type = Vendor HID CMD1; otp/oath/fido reserved. */
+#define INDEX_TYPE_PASSWD 0x11u
+#define INDEX_TYPE_SSH 0x12u
 #define INDEX_TYPE_OTP 0x03u
 #define INDEX_TYPE_OATH 0x04u
 #define INDEX_TYPE_FIDO 0x05u

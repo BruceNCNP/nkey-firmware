@@ -99,6 +99,10 @@ void led_authorization_failure(void) {
     led_request(LED_SHOW_FINITE, LED_COLOR_RED, 3, LED_BLINK_MS, LED_BLINK_MS);
 }
 
+void led_diag_blink_twice(void) {
+    led_request(LED_SHOW_FINITE, LED_COLOR_GREEN, 2, LED_BLINK_MS, LED_BLINK_MS);
+}
+
 static phy_data_t led_hold;
 static phy_data_t *led_hw_mut = NULL;
 static bool bound_valid = false;

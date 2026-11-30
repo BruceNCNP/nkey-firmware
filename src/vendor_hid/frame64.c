@@ -93,6 +93,7 @@ static void clear_slot(frame64_slot_t *slot) {
         slot->expected_seq = 0;
         slot->received = 0;
         slot->last_ms = 0;
+        slot->is_encrypted = false;
     }
 }
 
@@ -138,13 +139,14 @@ static frame64_event_t evt_cancel(uint32_t cid) {
     return e;
 }
 
-static frame64_event_t evt_message(uint32_t cid, const uint8_t *data, uint16_t len) {
+static frame64_event_t evt_message(uint32_t cid, const uint8_t *data, uint16_t len, bool enc) {
     frame64_event_t e;
     memset(&e, 0, sizeof(e));
     e.kind = FRAME64_EVT_MESSAGE;
     e.cid = cid;
     e.data = data;
     e.len = len;
+    e.is_encrypted = enc;
     return e;
 }
 
@@ -167,6 +169,7 @@ frame64_event_t frame64_rx_ingest(frame64_rx_t *rx, const uint8_t frame[FRAME64_
         return evt_cancel(cid);
     }
 
+    bool is_encrypted = (flags & FRAME64_FLAG_ENCRYPTED) != 0u;
     bool is_cont = (flags & FRAME64_FLAG_IS_CONT) != 0u;
 
     if (!is_cont) {
@@ -176,9 +179,12 @@ frame64_event_t frame64_rx_ingest(frame64_rx_t *rx, const uint8_t frame[FRAME64_
         if (bcnt > FRAME64_MAX_PAYLOAD) {
             return evt_none();
         }
+        if (is_encrypted && bcnt < 28u) {
+            return evt_none();
+        }
         if (bcnt <= FRAME64_PAYLOAD_SIZE) {
             memcpy(rx->msg_buf, payload, bcnt);
-            return evt_message(cid, rx->msg_buf, bcnt);
+            return evt_message(cid, rx->msg_buf, bcnt, is_encrypted);
         }
         frame64_slot_t *slot = alloc_slot(rx, cid);
         if (!slot) {
@@ -190,6 +196,7 @@ frame64_event_t frame64_rx_ingest(frame64_rx_t *rx, const uint8_t frame[FRAME64_
         slot->expected_seq = 0x01u;
         slot->received = FRAME64_PAYLOAD_SIZE;
         slot->last_ms = rx->now_ms;
+        slot->is_encrypted = is_encrypted;
         memcpy(slot->buf, payload, FRAME64_PAYLOAD_SIZE);
         return evt_none();
     }
@@ -203,7 +210,8 @@ frame64_event_t frame64_rx_ingest(frame64_rx_t *rx, const uint8_t frame[FRAME64_
     if (!slot) {
         return evt_none();
     }
-    if (seq != slot->expected_seq || bcnt != slot->expected_total) {
+    if (seq != slot->expected_seq || bcnt != slot->expected_total ||
+        is_encrypted != slot->is_encrypted) {
         clear_slot(slot);
         return evt_none();
     }
@@ -218,16 +226,20 @@ frame64_event_t frame64_rx_ingest(frame64_rx_t *rx, const uint8_t frame[FRAME64_
 
     if (slot->received == slot->expected_total) {
         uint16_t total = slot->expected_total;
+        bool enc = slot->is_encrypted;
         memcpy(rx->msg_buf, slot->buf, total);
         clear_slot(slot);
-        return evt_message(cid, rx->msg_buf, total);
+        return evt_message(cid, rx->msg_buf, total, enc);
     }
     return evt_none();
 }
 
-size_t frame64_encode(uint32_t cid, const uint8_t *data, uint16_t len,
-                      uint8_t *out_frames, size_t out_frame_cap) {
+size_t frame64_encode_ex(uint32_t cid, const uint8_t *data, uint16_t len, uint8_t base_flags,
+                         uint8_t *out_frames, size_t out_frame_cap) {
     if (frame64_cid_is_reserved(cid) || len > FRAME64_MAX_PAYLOAD) {
+        return 0;
+    }
+    if ((base_flags & FRAME64_FLAG_RESERVED) != 0u) {
         return 0;
     }
     if (len > 0 && data == NULL) {
@@ -243,7 +255,10 @@ size_t frame64_encode(uint32_t cid, const uint8_t *data, uint16_t len,
         uint8_t *frame = out_frames + i * FRAME64_SIZE;
         memset(frame, 0, FRAME64_SIZE);
         wr_be32(&frame[0], cid);
-        frame[4] = (i == 0) ? 0u : FRAME64_FLAG_IS_CONT;
+        frame[4] = base_flags;
+        if (i != 0) {
+            frame[4] = (uint8_t)(frame[4] | FRAME64_FLAG_IS_CONT);
+        }
         wr_be16(&frame[5], len);
         frame[7] = (uint8_t)i;
         uint16_t take = (uint16_t)(len - offset);
@@ -256,6 +271,11 @@ size_t frame64_encode(uint32_t cid, const uint8_t *data, uint16_t len,
         offset = (uint16_t)(offset + take);
     }
     return need;
+}
+
+size_t frame64_encode(uint32_t cid, const uint8_t *data, uint16_t len,
+                      uint8_t *out_frames, size_t out_frame_cap) {
+    return frame64_encode_ex(cid, data, len, 0, out_frames, out_frame_cap);
 }
 
 void frame64_encode_cancel(uint32_t cid, uint8_t out[FRAME64_SIZE]) {

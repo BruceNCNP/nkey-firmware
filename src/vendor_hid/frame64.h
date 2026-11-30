@@ -2,7 +2,8 @@
  * Custom Vendor HID Frame64 transport (pure byte-stream).
  * Spec: dev.design/custom_vendor_hid.frame.md
  *
- * This layer does not parse CMD1/CMD2/STATUS/EVT.
+ * This layer does not parse CMD1/CMD2/STATUS/EVT. Encryption is applied to the
+ * reassembled wire buffer by the channel crypto helpers (chan_crypto.*).
  */
 
 #ifndef NKEY_VENDOR_HID_FRAME64_H
@@ -26,7 +27,8 @@ extern "C" {
 
 #define FRAME64_FLAG_IS_CONT    0x01u
 #define FRAME64_FLAG_CANCEL     0x02u
-#define FRAME64_FLAG_RESERVED   0xFCu
+#define FRAME64_FLAG_ENCRYPTED  0x04u
+#define FRAME64_FLAG_RESERVED   0xF8u  /* bits 3..7 */
 
 #define FRAME64_CID_HOST_RESERVED   0x00000000u
 #define FRAME64_CID_DEV_RESERVED    0x80000000u
@@ -42,6 +44,7 @@ typedef struct {
     uint32_t cid;
     const uint8_t *data; /* valid until next ingest/tick; MESSAGE only */
     uint16_t len;
+    bool is_encrypted;   /* FLAGS.ENCRYPTED for MESSAGE */
 } frame64_event_t;
 
 typedef struct {
@@ -51,6 +54,7 @@ typedef struct {
     uint8_t expected_seq;
     uint16_t received;
     uint32_t last_ms;
+    bool is_encrypted;
     uint8_t buf[FRAME64_MAX_PAYLOAD];
 } frame64_slot_t;
 
@@ -71,7 +75,11 @@ void frame64_rx_unregister_cid(frame64_rx_t *rx, uint32_t cid);
 /* Ingest one 64-byte report. Returns MESSAGE, CANCEL, or NONE. */
 frame64_event_t frame64_rx_ingest(frame64_rx_t *rx, const uint8_t frame[FRAME64_SIZE]);
 
-/* Encode payload into consecutive 64-byte frames. Returns frame count, or 0 on error. */
+/* Encode payload into consecutive 64-byte frames. Returns frame count, or 0 on error.
+ * base_flags: typically 0 or FRAME64_FLAG_ENCRYPTED (IS_CONT applied automatically). */
+size_t frame64_encode_ex(uint32_t cid, const uint8_t *data, uint16_t len, uint8_t base_flags,
+                         uint8_t *out_frames, size_t out_frame_cap);
+
 size_t frame64_encode(uint32_t cid, const uint8_t *data, uint16_t len,
                       uint8_t *out_frames, size_t out_frame_cap);
 

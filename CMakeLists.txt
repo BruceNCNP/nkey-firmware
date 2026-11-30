@@ -160,12 +160,11 @@ list(APPEND SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/cbor_large_blobs.c
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/management.c
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/maintenance.c
-    ${CMAKE_CURRENT_LIST_DIR}/src/fido/passwd.c
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/passwd_store.c
-    ${CMAKE_CURRENT_LIST_DIR}/src/fido/index.c
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/index_store.c
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/defs.c
     ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/frame64.c
+    ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/chan_crypto.c
     ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/proto.c
     ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/vendor_hid.c
 )
@@ -237,6 +236,7 @@ if(NOT ESP_PLATFORM)
     target_sources(pico_fido PRIVATE "${NKEY_BUILD_PATCH_H}")
     set_source_files_properties(
         "${CMAKE_CURRENT_LIST_DIR}/pico-keys-sdk/src/rescue.c"
+        "${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/vendor_hid.c"
         PROPERTIES OBJECT_DEPENDS "${NKEY_BUILD_PATCH_H}"
     )
     target_include_directories(pico_fido PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

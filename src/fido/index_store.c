@@ -331,55 +331,6 @@ bool index_store_next(uint16_t start_slot, uint16_t *slot_out, index_rec_t *rec,
     return false;
 }
 
+/* Boot hook retained; no in-place index migration (legacy slots are abandoned). */
 void index_store_migrate_boot(void) {
-    uint16_t slot;
-    bool changed = false;
-
-    for (slot = 0; slot < INDEX_SLOT_MAX; slot++) {
-        file_t *ef;
-        const uint8_t *p;
-        uint32_t size;
-        uint16_t tlv_len;
-        uint32_t total;
-        uint8_t buf[INDEX_RECORD_MAX];
-        int wr;
-
-        ef = file_search(slot_fid(slot));
-        if (!file_has_data(ef)) {
-            continue;
-        }
-        p = file_get_data(ef);
-        size = file_get_size(ef);
-        if (p == NULL || size < INDEX_HEADER_LEN) {
-            continue;
-        }
-        /* Legacy single-byte version at offset 0. No strict header checks. */
-        if (p[0] != INDEX_VERSION_LEGACY) {
-            continue;
-        }
-        tlv_len = get_uint16_be(p + 36);
-        total = (uint32_t)INDEX_HEADER_LEN + tlv_len;
-        if (total > size || total > INDEX_RECORD_MAX) {
-            continue;
-        }
-
-        buf[0] = (uint8_t)PICO_FIDO_VERSION_MAJOR;
-        buf[1] = (uint8_t)PICO_FIDO_VERSION_MINOR;
-        buf[2] = p[1]; /* legacy entry_type */
-        buf[3] = 0x00;
-        memcpy(buf + 4, p + 4, INDEX_RECORD_ID_LEN);
-        put_uint16_be(tlv_len, buf + 36);
-        if (tlv_len > 0) {
-            memcpy(buf + INDEX_HEADER_LEN, p + INDEX_HEADER_LEN, tlv_len);
-        }
-
-        wr = file_put_data(ef, CONST_BYTE_ARRAY(buf, (uint16_t)total));
-        if (wr != PICOKEYS_OK) {
-            continue;
-        }
-        changed = true;
-    }
-    if (changed) {
-        flash_commit();
-    }
 }

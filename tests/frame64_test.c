@@ -189,7 +189,7 @@ static void test_illegal_flags_and_first(void) {
     frame[1] = 0x00;
     frame[2] = 0x00;
     frame[3] = 0x01;
-    frame[4] = 0x04; /* reserved bit */
+    frame[4] = 0x08; /* reserved bit (bits 3..7); 0x04 is ENCRYPTED */
     frame[5] = 0x00;
     frame[6] = 0x01;
     frame[7] = 0x00;

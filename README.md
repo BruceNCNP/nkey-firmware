@@ -13,7 +13,7 @@ This repository is adapted/forked from [pico-fido](https://github.com/polhenarej
 
 * **Button-only authorization:** All user presence and authorization checks in this firmware are replaced by physical button confirmation rather than standard FIDO PIN/biometric/protocol-mandated user verification flows.
 * **Non-standard FIDO behavior:** Because authorization relies on physical button presses instead of strict FIDO/CTAP specification flows, behavior may deviate from standard FIDO authenticators and strict compliance expectations.
-* **Custom workflows:** Designed to pair with the `nkey` host tooling and custom commands/APDU/storage layout implemented in this fork.
+* **Custom workflows:** Designed to pair with the `nkey` host tooling and custom commands/storage layout implemented in this fork (runtime business via Vendor HID).
 
 ## Hardware
 
@@ -32,7 +32,7 @@ Licensed under the **GNU Affero General Public License v3.0** (`AGPL-3.0`). See 
 | `src/fido/` | FIDO / authenticator and credential store firmware sources |
 | `pico-keys-sdk/` | Vendored USB, storage, crypto, and board support SDK |
 | `cmake/` | CMake helpers for build patch and firmware naming |
-| `scripts/` | USB PC/SC debug helpers (`mgr.*`, `conf.py`); see [scripts/README.md](scripts/README.md) |
+| `scripts/` | Notes for retired PC/SC helpers; see [scripts/README.md](scripts/README.md) |
 | `tests/` | Firmware tests |
 | `workflows/` | CI workflow snippets |
 | `CMakeLists.txt` | Top-level CMake build configuration |
@@ -52,49 +52,11 @@ ninja -C build
 
 ## USB Debug Scripts
 
-`scripts/` contains Python helpers that talk to a running board over USB CCID (PC/SC). They need no third-party packages: Windows uses `winscard.dll`, Linux uses `libpcsclite.so.1`. More detail is in [scripts/README.md](scripts/README.md).
+Former PC/SC `mgr.*.py` / `conf.py` helpers are **retired** (custom passwd/index applets and rescue PHY INS are no longer dispatched). Credential and PHY debug now uses Vendor HID via the monorepo companion CLI `nkey-mgr`. See [scripts/README.md](scripts/README.md).
 
-Plug in the board so the host sees the smart-card reader, then run the commands from this repository root.
-
-### Credential management
-
-| Script | Role |
-| --- | --- |
-| `scripts/mgr.list.py` | List index rows, or `ssh` / `passwd` / `fido` crypt stores |
-| `scripts/mgr.add.ssh.py` | Add one resident OpenSSH ed25519-sk credential |
-| `scripts/mgr.add.passwd.py` | Add one password slot |
-| `scripts/mgr.del.py` | Delete one SSH credential or password slot by id |
+Example (from the parent monorepo that vendors this firmware):
 
 ```sh
-python scripts/mgr.list.py
-python scripts/mgr.list.py ssh
-python scripts/mgr.list.py passwd
-python scripts/mgr.add.ssh.py root@192.168.1.1 mybox
-python scripts/mgr.add.passwd.py 'secret' github work
-python scripts/mgr.del.py 1122334455667788
-```
-
-Add and delete wait for the physical button (blue LED). List commands do not.
-
-### Board configuration (PHY)
-
-`scripts/conf.py` reads and writes the rescue PHY record (`EF_PHY`): LED GPIO, brightness, color order, USB VID/PID, and related options. A write replaces the whole record, so `set` reads first, merges the requested tags, then writes. Press the button when prompted.
-
-```sh
-python scripts/conf.py show
-python scripts/conf.py set --led-gpio 16 --brightness 128 --led-order grb
-python scripts/conf.py set --vidpid 2E8A:10FE --reboot
-python scripts/conf.py clear-vidpid --reboot
-```
-
-### Offline self-tests
-
-These checks do not need a board:
-
-```sh
-python scripts/mgr.list.py --self-test
-python scripts/mgr.add.ssh.py --self-test
-python scripts/mgr.add.passwd.py --self-test
-python scripts/mgr.del.py --self-test
-python scripts/conf.py --self-test
+cargo run -p nkey-core --bin nkey-mgr -- list
+cargo run -p nkey-core --bin nkey-mgr -- phy show
 ```

@@ -13,14 +13,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* RAM-only batch window. Power loss clears it. An open window lets
- * password write/delete and SSH credential create/delete skip the
- * per-item button. Idle 3s (reset on each skip); hard max 2 minutes
- * from open. Typing a password and signing in still wait. */
+/* RAM-only maintenance / batch-auth skip window. Power loss clears it.
+ * Idle 3s sliding renewal (reset on each skip / refresh). No fixed total
+ * duration hard cap; close with maintenance_close() / MAINT_CLOSE. */
 
 bool maintenance_active(void);
 void maintenance_open(void);
 void maintenance_close(void);
+/* Extend idle deadline while open. Returns false if the window is not active. */
+bool maintenance_refresh(void);
 uint16_t maintenance_remaining_s(void);
 bool maintenance_skip_button(void);
 

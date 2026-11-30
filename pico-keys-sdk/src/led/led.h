@@ -44,6 +44,8 @@ extern void led_usb_ready(void);
 extern void led_authorization_wait(void);
 extern void led_authorization_success(void);
 extern void led_authorization_failure(void);
+/* DIAG_LED: green blink twice, then idle (no Flash / PHY change). */
+extern void led_diag_blink_twice(void);
 
 typedef struct {
     void (*init)(void);

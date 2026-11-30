@@ -628,13 +628,6 @@ static bool low_flash_available(void) {
 }
 
 bool low_flash_commit_sync(uint32_t timeout_ms) {
-#if defined(PICO_PLATFORM)
-    // Core 0 owns low_flash_task(). Waiting for it from core 0 would prevent
-    // the queued flash operation from ever being serviced.
-    if (get_core_num() != 1) {
-        return false;
-    }
-#endif
     low_flash_commit();
 
     uint32_t start = board_millis();
@@ -643,10 +636,16 @@ bool low_flash_commit_sync(uint32_t timeout_ms) {
             return false;
         }
 #if defined(ENABLE_EMULATION)
-        // APDU handling and flash_task() share the emulation event loop, so waiting here without draining the queue can never make progress.
+        /* APDU handling and flash_task() share the emulation event loop. */
         low_flash_task();
 #elif defined(PICO_PLATFORM)
-        tight_loop_contents();
+        /* Core 0 owns low_flash_task(); drain here instead of spinning.
+         * Core 1 waits while core 0's usb/flash loop services the queue. */
+        if (get_core_num() == 0) {
+            low_flash_task();
+        } else {
+            tight_loop_contents();
+        }
 #elif defined(ESP_PLATFORM)
         vTaskDelay(1);
 #endif

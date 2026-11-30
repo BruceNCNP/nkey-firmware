@@ -14,15 +14,12 @@
 #endif
 
 #define MAINTENANCE_IDLE_MS 3000u
-#define MAINTENANCE_MAX_MS 120000u
 
 static bool open_flag = false;
-static uint32_t opened_at = 0;
 static uint32_t deadline = 0;
 
 static void maintenance_clear(void) {
     open_flag = false;
-    opened_at = 0;
     deadline = 0;
 }
 
@@ -31,7 +28,7 @@ bool maintenance_active(void) {
         return false;
     }
     uint32_t now = board_millis();
-    if ((int32_t)(now - deadline) >= 0 || (int32_t)(now - (opened_at + MAINTENANCE_MAX_MS)) >= 0) {
+    if ((int32_t)(now - deadline) >= 0) {
         maintenance_clear();
         return false;
     }
@@ -41,12 +38,19 @@ bool maintenance_active(void) {
 void maintenance_open(void) {
     uint32_t now = board_millis();
     open_flag = true;
-    opened_at = now;
     deadline = now + MAINTENANCE_IDLE_MS;
 }
 
 void maintenance_close(void) {
     maintenance_clear();
+}
+
+bool maintenance_refresh(void) {
+    if (!maintenance_active()) {
+        return false;
+    }
+    deadline = board_millis() + MAINTENANCE_IDLE_MS;
+    return true;
 }
 
 uint16_t maintenance_remaining_s(void) {
@@ -65,15 +69,5 @@ uint16_t maintenance_remaining_s(void) {
 }
 
 bool maintenance_skip_button(void) {
-    if (!maintenance_active()) {
-        return false;
-    }
-    uint32_t now = board_millis();
-    uint32_t next = now + MAINTENANCE_IDLE_MS;
-    uint32_t cap = opened_at + MAINTENANCE_MAX_MS;
-    if ((int32_t)(next - cap) > 0) {
-        next = cap;
-    }
-    deadline = next;
-    return true;
+    return maintenance_refresh();
 }

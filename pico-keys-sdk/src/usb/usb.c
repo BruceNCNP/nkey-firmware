@@ -58,6 +58,7 @@ pthread_t hcore0, hcore1;
     extern void hid_init(void);
     extern void vendor_hid_init(void);
     extern void vendor_hid_task(void);
+    extern void vendor_hid_on_usb_reset(void);
 #endif
 
 #ifdef USB_ITF_CCID
@@ -293,7 +294,20 @@ volatile uint16_t finished_data_size = 0;
 
 #ifndef ENABLE_EMULATION
 void tud_mount_cb(void) {
+#ifdef USB_ITF_HID
+    if (ITF_HID_VENDOR != ITF_INVALID) {
+        vendor_hid_on_usb_reset();
+    }
+#endif
     led_usb_ready();
+}
+
+void tud_umount_cb(void) {
+#ifdef USB_ITF_HID
+    if (ITF_HID_VENDOR != ITF_INVALID) {
+        vendor_hid_on_usb_reset();
+    }
+#endif
 }
 #endif
 

@@ -1,57 +1,25 @@
 # USB debug scripts
 
-Python helpers that talk to a running nkey board over USB CCID (PC/SC). They
-need no third-party packages: Windows uses `winscard.dll`, Linux uses
-`libpcsclite.so.1`.
+Credential and PHY tooling that used PC/SC + custom passwd/index/rescue APDUs
+has been **retired**. Those applets / INS are no longer dispatched on current
+firmware; runtime business goes through **Vendor HID** (`custom_vendor_hid`).
 
-Run them from the firmware repository root (or pass an absolute path). Plug in
-the board first so the host can see the smart-card reader interface.
-
-## Credential management
-
-| Script | Role |
-| --- | --- |
-| `mgr.list.py` | List index rows, or `ssh` / `passwd` / `fido` crypt stores |
-| `mgr.add.ssh.py` | Add one resident OpenSSH ed25519-sk credential |
-| `mgr.add.passwd.py` | Add one password slot |
-| `mgr.del.py` | Delete one SSH credential or password slot by id |
-
-Examples:
+Use the monorepo companion CLI instead (from the parent `nkey` checkout):
 
 ```sh
-python scripts/mgr.list.py
-python scripts/mgr.list.py ssh
-python scripts/mgr.add.ssh.py root@192.168.1.1 mybox
-python scripts/mgr.add.passwd.py 'secret' github work
-python scripts/mgr.del.py 1122334455667788
+cargo run -p nkey-core --bin nkey-mgr -- --help
+cargo run -p nkey-core --bin nkey-mgr -- list
+cargo run -p nkey-core --bin nkey-mgr -- list passwd
+cargo run -p nkey-core --bin nkey-mgr -- list ssh
+cargo run -p nkey-core --bin nkey-mgr -- add passwd 'secret' github work
+cargo run -p nkey-core --bin nkey-mgr -- add ssh root@192.168.1.1 mybox
+cargo run -p nkey-core --bin nkey-mgr -- del <record_id_hex>
+cargo run -p nkey-core --bin nkey-mgr -- phy show
+cargo run -p nkey-core --bin nkey-mgr -- phy write --led-gpio 16 --brightness 128 --led-order grb
 ```
 
-Privileged add/delete waits for the physical button (blue LED). Plain list
-commands do not.
+`nkey-mgr` talks Vendor HID for index / password / maintenance / PHY, and keeps
+standard FIDO CTAP (PC/SC) only for SSH resident credentials.
 
-## Board configuration (PHY)
-
-`conf.py` reads and writes the rescue PHY record (`EF_PHY`): LED GPIO,
-brightness, color order, USB VID/PID, and related options.
-
-```sh
-python scripts/conf.py show
-python scripts/conf.py set --led-gpio 16 --brightness 128 --led-order grb
-python scripts/conf.py set --vidpid 2E8A:10FE --reboot
-python scripts/conf.py clear-vidpid --reboot
-```
-
-A PHY write replaces the whole record, so `set` always reads first, merges the
-requested tags, then writes. Press the button when prompted.
-
-## Self-tests
-
-Offline checks that do not need a board:
-
-```sh
-python scripts/mgr.list.py --self-test
-python scripts/mgr.add.ssh.py --self-test
-python scripts/mgr.add.passwd.py --self-test
-python scripts/mgr.del.py --self-test
-python scripts/conf.py --self-test
-```
+Former scripts in this directory (`mgr.*.py`, `conf.py`) are soft-deleted
+(`__` prefix) and must not be used against current firmware.

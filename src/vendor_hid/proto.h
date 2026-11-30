@@ -22,10 +22,37 @@ extern "C" {
 #define NKEY_CMD1_DIAG    0xF0u
 #define NKEY_CMD1_EVT     0xFFu
 
+/* CMD1_SYS (0x00) */
 #define NKEY_CMD2_DEV_INFO      0x01u
 #define NKEY_CMD2_MAINT_STATUS  0x02u
+
+/* CMD1_MAINT (0x01) — system maintenance / PHY / channel / reboot */
+#define NKEY_CMD2_MAINT_OPEN    0x01u
+#define NKEY_CMD2_MAINT_CLOSE   0x02u
+#define NKEY_CMD2_PHY_READ      0x03u
+#define NKEY_CMD2_PHY_WRITE     0x04u
+#define NKEY_CMD2_CHAN_STATUS     0xE0u
+#define NKEY_CMD2_CHAN_EXCHANGE   0xE1u
+#define NKEY_CMD2_CHAN_CHALLENGE  0xE2u
+#define NKEY_CMD2_CHAN_CLOSE      0xE3u
+#define NKEY_CMD2_REBOOT          0xF0u
+
+/* CMD1_INDEX (0x10) / CMD1_PASSWD (0x11) */
+#define NKEY_CMD2_INDEX_PUT     0x01u
+#define NKEY_CMD2_INDEX_DEL     0x02u
 #define NKEY_CMD2_INDEX_LIST    0x03u
+#define NKEY_CMD2_PASSWD_WRITE  0x01u
+#define NKEY_CMD2_PASSWD_DELETE 0x02u
+#define NKEY_CMD2_PASSWD_TYPE   0x03u
 #define NKEY_CMD2_PASSWD_LIST   0x04u
+
+/* Shared wire limits (same names as nkey-core Rust). */
+#define INDEX_LIST_ENTRY_MAX    510u
+#define PASSWD_NAME_MAX         255u
+#define PASSWD_DISPLAY_MAX      255u
+#define PASSWD_LIST_ENTRY_MAX   521u
+#define BATCH_AUTH_WINDOW_MS    3000u
+#define PASSWD_PLAIN_MAX        512u
 
 #define NKEY_CMD2_DIAG_LED      0x01u
 #define NKEY_CMD2_DIAG_BUTTON   0x02u
@@ -34,8 +61,9 @@ extern "C" {
 #define NKEY_EVT_AUTH_PROMPT    0x01u
 #define NKEY_EVT_AUTH_RESULT    0x02u
 #define NKEY_EVT_MAINT_CHANGED  0x03u
-#define NKEY_EVT_SESSION_CHANGED 0x04u
-#define NKEY_EVT_BUSY           0x05u
+#define NKEY_EVT_BUSY           0x04u
+
+#define NKEY_CIPHER_SUITE_P256_HKDF_AES128GCM 0x01u
 
 #define NKEY_STATUS_OK                    0x00u
 #define NKEY_STATUS_ERR_BAD_PARAM         0x01u

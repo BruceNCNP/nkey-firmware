@@ -18,33 +18,16 @@
 #include "picokeys.h"
 #include "serial.h"
 #include "led/led.h"
-#include <time.h>
-#include "pico_time.h"
-#ifdef PICO_PLATFORM
-#include "hardware/watchdog.h"
-#include "pico/stdlib.h"
-#endif
-#ifdef ESP_PLATFORM
-#include "esp_image_format.h"
-#include "esp_ota_ops.h"
-#include "esp_flash.h"
-#endif
 #include "apdu.h"
 #include "picokeys_version.h"
 #include "otp.h"
 #include "mbedtls/ecdsa.h"
-#include "mbedtls/sha256.h"
 #include "random.h"
 #include "crypto_utils.h"
 #include "button.h"
 #include "usb.h"
 #include "nkey_build_patch.h"
-#include "nkey_diag.h"
-
-#ifdef PICO_PLATFORM
-extern char __flash_binary_start;
-extern char __flash_binary_end;
-#endif
+/* Runtime PHY / DIAG / REBOOT moved to Vendor HID; rescue keeps KEYDEV_SIGN / SECURE only. */
 
 static int rescue_process_apdu(void);
 static int rescue_unload(void);
@@ -236,29 +219,6 @@ static bool rescue_require_user_presence(void) {
     return rescue_wait_button(button_timeout_seconds(), true);
 }
 
-#ifndef ENABLE_EMULATION
-static uint32_t phy_timeout_seconds(const phy_data_t *phy) {
-    if (phy != NULL && phy->button_timeout_present) {
-        return phy->button_timeout_s;
-    }
-    return PHY_BUTTON_TIMEOUT_S_DEFAULT;
-}
-
-static uint32_t rescue_phy_timeout(const phy_data_t *phy) {
-    return phy_timeout_seconds(phy);
-}
-
-static bool rescue_apply_temp_phy(const phy_data_t *phy) {
-    uint32_t seq = nkey_diag_post(DIAG_CMD_TEMP_PHY, 0, 0, phy);
-    return nkey_diag_wait(seq);
-}
-
-static void rescue_exit_diag(void) {
-    uint32_t seq = nkey_diag_post(DIAG_CMD_EXIT, 0, 0, NULL);
-    (void)nkey_diag_wait(seq);
-}
-#endif
-
 static int cmd_keydev_sign(void) {
     uint8_t p1 = P1(apdu);
     if (p1 == 0x01) {
@@ -362,256 +322,6 @@ static int cmd_keydev_sign(void) {
     return SW_OK();
 }
 
-static void led_3_blinks(void) {
-#ifndef ENABLE_EMULATION
-    led_authorization_success();
-#endif
-}
-
-static int cmd_diag(void) {
-    uint8_t p1 = P1(apdu);
-    uint8_t p2 = P2(apdu);
-    if (p1 == 0x00) {
-        if (p2 != 0x00) {
-            return SW_INCORRECT_P1P2();
-        }
-        if (apdu.nc != 0) {
-            return SW_WRONG_LENGTH();
-        }
-#ifndef ENABLE_EMULATION
-        nkey_diag_post(DIAG_CMD_EXIT, 0, 0, NULL);
-#endif
-        return SW_OK();
-    }
-    if (apdu.nc < 2) {
-        return SW_WRONG_LENGTH();
-    }
-#ifndef ENABLE_EMULATION
-    if (phy_validate_tlv(apdu.data, (uint16_t)apdu.nc) != PICOKEYS_OK) {
-        return SW_WRONG_DATA();
-    }
-    phy_data_t temp;
-    int ret = phy_unserialize_data(CONST_BYTE_ARRAY(apdu.data, (uint16_t)apdu.nc), &temp);
-    if (ret != PICOKEYS_OK) {
-        return SW_EXEC_ERROR();
-    }
-#endif
-    if (p1 == 0x01) {
-        if (p2 > 0x03) {
-            return SW_INCORRECT_P1P2();
-        }
-#ifndef ENABLE_EMULATION
-        nkey_diag_post(DIAG_CMD_LED_STATIC, p2, 0, &temp);
-#endif
-        return SW_OK();
-    }
-    if (p1 == 0x02) {
-        if (p2 < 0x01 || p2 > 0x03) {
-            return SW_INCORRECT_P1P2();
-        }
-#ifndef ENABLE_EMULATION
-        nkey_diag_post(DIAG_CMD_LED_PATTERN, 0, p2, &temp);
-#endif
-        return SW_OK();
-    }
-    if (p1 == 0x03) {
-        if (p2 > 0x01) {
-            return SW_INCORRECT_P1P2();
-        }
-#ifndef ENABLE_EMULATION
-        if (!rescue_apply_temp_phy(&temp)) {
-            return SW_EXEC_ERROR();
-        }
-        if (!rescue_wait_button(rescue_phy_timeout(&temp), p2 == 0x01)) {
-            return SW_CONDITIONS_NOT_SATISFIED();
-        }
-#endif
-        return SW_OK();
-    }
-    return SW_INCORRECT_P1P2();
-}
-
-static int cmd_write(void) {
-    if (apdu.nc < 2) {
-        return SW_WRONG_LENGTH();
-    }
-
-    uint8_t p1 = P1(apdu), p2 = P2(apdu);
-
-    if (p1 == 0x1) { // PHY
-#ifndef ENABLE_EMULATION
-        if (phy_validate_tlv(apdu.data, (uint16_t)apdu.nc) != PICOKEYS_OK) {
-            return SW_WRONG_DATA();
-        }
-        phy_data_t incoming;
-        int ret = phy_unserialize_data(CONST_BYTE_ARRAY(apdu.data, (uint16_t)apdu.nc), &incoming);
-        if (ret != PICOKEYS_OK) {
-            return SW_EXEC_ERROR();
-        }
-        if (!rescue_apply_temp_phy(&incoming)) {
-            return SW_EXEC_ERROR();
-        }
-        if (!rescue_wait_button(rescue_phy_timeout(&incoming), true)) {
-            rescue_exit_diag();
-            return SW_CONDITIONS_NOT_SATISFIED();
-        }
-        phy_data = incoming;
-        if (phy_save() != PICOKEYS_OK) {
-            return SW_EXEC_ERROR();
-        }
-#else
-        if (!rescue_require_user_presence()) {
-            return SW_CONDITIONS_NOT_SATISFIED();
-        }
-#endif
-    }
-    else if (p1 == 0x2) { // SET TIME
-        time_t tv_sec = 0;
-        if (p2 != 0x1 && p2 != 0x2) {
-            return SW_INCORRECT_P1P2();
-        }
-        if (p2 == 0x1) {
-            if (apdu.nc != 8) {
-                return SW_WRONG_LENGTH();
-            }
-            struct tm tm;
-            tm.tm_year = get_uint16_be(apdu.data) - 1900;
-            tm.tm_mon = apdu.data[2];
-            tm.tm_mday = apdu.data[3];
-            tm.tm_wday = apdu.data[4];
-            tm.tm_hour = apdu.data[5];
-            tm.tm_min = apdu.data[6];
-            tm.tm_sec = apdu.data[7];
-            tv_sec = mktime(&tm);
-        }
-        else if (p2 == 0x2) {
-            if (apdu.nc != 4) {
-                return SW_WRONG_LENGTH();
-            }
-            uint32_t t = (apdu.data[0] << 24) | (apdu.data[1] << 16) | (apdu.data[2] << 8) | apdu.data[3];
-            tv_sec = (time_t)t;
-        }
-        set_rtc_time(tv_sec);
-    }
-    led_3_blinks();
-    return SW_OK();
-}
-
-static int cmd_read(void) {
-    if (apdu.nc != 0) {
-        return SW_WRONG_LENGTH();
-    }
-
-    uint8_t p1 = P1(apdu), p2 = P2(apdu);
-    if (p1 == 0x1) { // PHY
-#ifndef ENABLE_EMULATION
-        byte_buffer_t output = BYTE_BUFFER(apdu.rdata, PHY_MAX_SIZE);
-        int ret = phy_serialize_data(&phy_data, &output);
-        if (ret != PICOKEYS_OK) {
-            return SW_EXEC_ERROR();
-        }
-        res_APDU_size = (uint16_t)output.len;
-#endif
-    }
-    else if (p1 == 0x2) { // FLASH INFO
-        res_APDU_size = 0;
-        uint32_t free = flash_free_space(), total = flash_total_space(), used = flash_used_space(), nfiles = flash_num_files();
-        uint32_t size;
-#ifdef ESP_PLATFORM
-        size = 0;
-        if (esp_flash_get_physical_size(NULL, &size) != ESP_OK) {
-            size = 0;
-        }
-        uint32_t fw_size = 0;
-        const esp_partition_t *running_partition = esp_ota_get_running_partition();
-        if (running_partition != NULL) {
-            esp_partition_pos_t partition = {
-                .offset = running_partition->address,
-                .size = running_partition->size
-            };
-            esp_image_metadata_t metadata;
-            if (esp_image_get_metadata(&partition, &metadata) == ESP_OK) {
-                fw_size = metadata.image_len;
-            }
-        }
-#else
-        size = flash_size();
-#endif
-        res_APDU_size += put_uint32_be(free, res_APDU + res_APDU_size);
-        res_APDU_size += put_uint32_be(used, res_APDU + res_APDU_size);
-        res_APDU_size += put_uint32_be(total, res_APDU + res_APDU_size);
-        res_APDU_size += put_uint32_be(nfiles, res_APDU + res_APDU_size);
-        res_APDU_size += put_uint32_be(size, res_APDU + res_APDU_size);
-#ifdef PICO_PLATFORM
-        uintptr_t start = (uintptr_t) &__flash_binary_start;
-        uintptr_t end = (uintptr_t) &__flash_binary_end;
-        uint32_t fw_size = (uint32_t)(end - start);
-        res_APDU_size += put_uint32_be(fw_size, res_APDU + res_APDU_size);
-#elif defined(ESP_PLATFORM)
-        res_APDU_size += put_uint32_be(fw_size, res_APDU + res_APDU_size);
-#endif
-    }
-    else if (p1 == 0x3) { // OTP SECURE BOOT STATUS
-        res_APDU_size = 0;
-        uint8_t bootkey = 0xFF;
-        bool enabled = otp_is_secure_boot_enabled(&bootkey);
-        bool locked = otp_is_secure_boot_locked();
-        res_APDU[res_APDU_size++] = enabled ? 0x1 : 0x0;
-        res_APDU[res_APDU_size++] = locked ? 0x1 : 0x0;
-        res_APDU[res_APDU_size++] = bootkey;
-    }
-    else if (p1 == 0x4) { // GET TIME
-        if (p2 != 0x1 && p2 != 0x2) {
-            return SW_INCORRECT_P1P2();
-        }
-        if (!has_set_rtc()) {
-            return SW_CONDITIONS_NOT_SATISFIED();
-        }
-        res_APDU_size = 0;
-        time_t tv_sec = get_rtc_time();
-        if (p2 == 0x1) {
-            struct tm *tm = localtime(&tv_sec);
-            res_APDU_size += put_uint16_be((uint16_t)(tm->tm_year + 1900), res_APDU);
-            res_APDU[res_APDU_size++] = (uint8_t)tm->tm_mon;
-            res_APDU[res_APDU_size++] = (uint8_t)tm->tm_mday;
-            res_APDU[res_APDU_size++] = (uint8_t)tm->tm_wday;
-            res_APDU[res_APDU_size++] = (uint8_t)tm->tm_hour;
-            res_APDU[res_APDU_size++] = (uint8_t)tm->tm_min;
-            res_APDU[res_APDU_size++] = (uint8_t)tm->tm_sec;
-        }
-        else if (p2 == 0x2) {
-            res_APDU_size += put_uint32_be((uint32_t)tv_sec, res_APDU);
-        }
-    }
-#ifdef ENABLE_DIAGNOSTICS
-    else if (p1 == 0x5) { // LAST ERROR
-        file_t *file = file_search(DEBUG_LAST_ERROR_FID);
-        if (!file || !file_has_data(file)) {
-            return SW_FILE_NOT_FOUND();
-        }
-        uint32_t file_size = file_get_size(file);
-        if (file_size > DEBUG_LAST_ERROR_STRING_SIZE) {
-            return SW_DATA_INVALID();
-        }
-        const uint8_t *message = file_get_data(file);
-        while (file_size > 0 && message[file_size - 1] == 0) {
-            file_size--;
-        }
-        res_APDU_size = (uint16_t)file_size;
-        memcpy(res_APDU, message, res_APDU_size);
-        char cleared_message[DEBUG_LAST_ERROR_STRING_SIZE] = {0};
-        int ret = file_put_data(file, CONST_BYTE_ARRAY((const uint8_t *)cleared_message, sizeof(cleared_message)));
-        if (ret == PICOKEYS_OK) {
-            flash_commit();
-        }
-    }
-#endif
-    else {
-        return SW_INCORRECT_P1P2();
-    }
-    return SW_OK();
-}
-
 #if defined(PICO_RP2350) || defined(ESP_PLATFORM)
 static int cmd_secure(void) {
     if (apdu.nc != 0) {
@@ -632,54 +342,21 @@ static int cmd_secure(void) {
     if (ret != PICOKEYS_OK) {
         return SW_EXEC_ERROR();
     }
-    led_3_blinks();
+#ifndef ENABLE_EMULATION
+    led_authorization_success();
+#endif
     return SW_OK();
 }
 #endif
 
-#ifdef PICO_PLATFORM
-static int cmd_reboot_bootsel(void) {
-    if (apdu.nc != 0) {
-        return SW_WRONG_LENGTH();
-    }
-
-    if (P1(apdu) == 0x1) {
-        // Reboot to BOOTSEL
-        if (!rescue_require_user_presence()) {
-            return SW_CONDITIONS_NOT_SATISFIED();
-        }
-        uint32_t val = EV_RESET;
-        queue_try_add(&card_to_usb_q, &val);
-    }
-    else if (P1(apdu) == 0x0) {
-        // Reboot to normal mode
-        watchdog_reboot(0, 0, 100);
-    }
-    else {
-        return SW_INCORRECT_P1P2();
-    }
-
-    return SW_OK();
-}
-#endif
-
-#define INS_KEYDEV_SIGN      0x10
-#define INS_DIAG             0x1B
-#define INS_WRITE            0x1C
-#define INS_SECURE           0x1D
-#define INS_READ             0x1E
-#define INS_REBOOT_BOOTSEL   0x1F
+/* Dispatched INS only: KEYDEV_SIGN + SECURE. PHY/DIAG/WRITE/READ/REBOOT → VHID / hardware BOOTSEL. */
+#define INS_KEYDEV_SIGN 0x10
+#define INS_SECURE      0x1D
 
 static const cmd_t cmds[] = {
     { INS_KEYDEV_SIGN, cmd_keydev_sign },
-    { INS_DIAG, cmd_diag },
-    { INS_WRITE, cmd_write },
 #if defined(PICO_RP2350) || defined(ESP_PLATFORM)
     { INS_SECURE, cmd_secure },
-#endif
-    { INS_READ, cmd_read },
-#ifdef PICO_PLATFORM
-    { INS_REBOOT_BOOTSEL, cmd_reboot_bootsel },
 #endif
     { 0x00, 0x0 }
 };
