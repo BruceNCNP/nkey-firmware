@@ -135,50 +135,87 @@ static uintptr_t pending_journal_addr;
 #define FLASH_SECTOR(x) ((x) & -FLASH_SECTOR_SIZE)
 
 #if defined(PICO_PLATFORM) || defined(ESP_PLATFORM)
-static int do_flash_op_erase(uintptr_t addr) {
+/* Sample Core 1 only after IRQs are off. If it is still in reset, keep IRQs
+ * off through the erase/program so card_start cannot launch it mid-operation.
+ * Vendor HID commits from core 0 with no lockout victim; lockout_start would
+ * time out and drop the write. If Core 1 is already up, restore IRQs and take
+ * the lockout, then disable IRQs again around the flash call. */
+typedef struct {
+    bool locked;
+    bool ints_held;
+    uint32_t ints;
+} flash_excl_t;
+
+static bool flash_begin_exclusive(flash_excl_t *ex) {
+    ex->locked = false;
+    ex->ints_held = false;
+    ex->ints = save_and_disable_interrupts();
+#if defined(PICO_PLATFORM)
+    if (!multicore_lockout_victim_is_initialized(get_core_num() ^ 1u)) {
+        ex->ints_held = true;
+        return true;
+    }
+#endif
+    restore_interrupts(ex->ints);
     if (multicore_lockout_start_timeout_us(1000) == false) {
         printf("WARN: FLASH LOCKOUT START TIMEOUT\n");
-        return PICOKEYS_ERR_NO_MEMORY;
+        return false;
     }
-    uint32_t ints = save_and_disable_interrupts();
-    flash_range_erase(addr - XIP_BASE, FLASH_SECTOR_SIZE);
-    restore_interrupts(ints);
+    ex->locked = true;
+    return true;
+}
+
+static int flash_end_exclusive(bool locked) {
+    if (!locked) {
+        return PICOKEYS_OK;
+    }
     if (multicore_lockout_end_timeout_us(1000) == false) {
         printf("WARN: FLASH LOCKOUT END TIMEOUT\n");
         return PICOKEYS_EXEC_ERROR;
     }
     return PICOKEYS_OK;
+}
+
+static void flash_op_irq_enter(flash_excl_t *ex) {
+    if (!ex->ints_held) {
+        ex->ints = save_and_disable_interrupts();
+    }
+}
+
+static int flash_op_finish(flash_excl_t *ex) {
+    restore_interrupts(ex->ints);
+    return flash_end_exclusive(ex->locked);
+}
+
+static int do_flash_op_erase(uintptr_t addr) {
+    flash_excl_t ex;
+    if (!flash_begin_exclusive(&ex)) {
+        return PICOKEYS_ERR_NO_MEMORY;
+    }
+    flash_op_irq_enter(&ex);
+    flash_range_erase(addr - XIP_BASE, FLASH_SECTOR_SIZE);
+    return flash_op_finish(&ex);
 }
 
 static int do_flash_op_program(uintptr_t addr, const uint8_t *data, size_t size) {
-    if (multicore_lockout_start_timeout_us(1000) == false) {
-        printf("WARN: FLASH LOCKOUT START TIMEOUT\n");
+    flash_excl_t ex;
+    if (!flash_begin_exclusive(&ex)) {
         return PICOKEYS_ERR_NO_MEMORY;
     }
-    uint32_t ints = save_and_disable_interrupts();
+    flash_op_irq_enter(&ex);
     flash_range_program(addr - XIP_BASE, data, size);
-    restore_interrupts(ints);
-    if (multicore_lockout_end_timeout_us(1000) == false) {
-        printf("WARN: FLASH LOCKOUT END TIMEOUT\n");
-        return PICOKEYS_EXEC_ERROR;
-    }
-    return PICOKEYS_OK;
+    return flash_op_finish(&ex);
 }
 
 static int do_flash_op_erase_program(uintptr_t addr, const uint8_t *data, size_t size) {
-    if (multicore_lockout_start_timeout_us(1000) == false) {
-        printf("WARN: FLASH LOCKOUT START TIMEOUT\n");
+    flash_excl_t ex;
+    if (!flash_begin_exclusive(&ex)) {
         return PICOKEYS_ERR_NO_MEMORY;
     }
-    uint32_t ints = save_and_disable_interrupts();
+    flash_op_irq_enter(&ex);
     flash_range_erase(addr - XIP_BASE, FLASH_SECTOR_SIZE);
     flash_range_program(addr - XIP_BASE, data, size);
-    restore_interrupts(ints);
-    if (multicore_lockout_end_timeout_us(1000) == false) {
-        printf("WARN: FLASH LOCKOUT END TIMEOUT\n");
-        return PICOKEYS_EXEC_ERROR;
-    }
-    return PICOKEYS_OK;
+    return flash_op_finish(&ex);
 }
 
 static int journal_mark_done(void) {
@@ -203,8 +240,15 @@ void low_flash_task(void) {
     bool flash_updated = false;
 #endif
     if (mutex_try_enter(&mtx_flash, NULL) == true) {
+        /* Vendor HID never starts core 1. Commit anyway while it is still in reset. */
+        bool can_commit = locked_out;
+#if defined(PICO_PLATFORM)
+        if (!can_commit && !multicore_lockout_victim_is_initialized(1)) {
+            can_commit = true;
+        }
+#endif
 #if defined(PICO_PLATFORM) || defined(ESP_PLATFORM)
-        if (locked_out == true && journal_finalize_pending) {
+        if (can_commit && journal_finalize_pending) {
             int ret = journal_mark_done();
             if (ret == PICOKEYS_ERR_NO_MEMORY) {
                 printf("WARN: FLASH JOURNAL DONE WRITE FAILED\n");
@@ -215,7 +259,7 @@ void low_flash_task(void) {
             }
         }
 #endif
-        if (locked_out == true && flash_available == true && ready_pages > 0) {
+        if (can_commit && flash_available == true && ready_pages > 0) {
             //printf(" DO_FLASH AVAILABLE\n");
 #if defined(PICO_PLATFORM) || defined(ESP_PLATFORM)
             uintptr_t journal_sector = FLASH_SECTOR(last_base) - FLASH_SECTOR_SIZE;

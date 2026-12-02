@@ -31,6 +31,8 @@ extern "C" {
 #define NKEY_CMD2_MAINT_CLOSE   0x02u
 #define NKEY_CMD2_PHY_READ      0x03u
 #define NKEY_CMD2_PHY_WRITE     0x04u
+#define NKEY_CMD2_RECORD_IMPORT 0x05u
+#define NKEY_CMD2_RECORD_EXPORT 0x06u
 #define NKEY_CMD2_CHAN_STATUS     0xE0u
 #define NKEY_CMD2_CHAN_EXCHANGE   0xE1u
 #define NKEY_CMD2_CHAN_CHALLENGE  0xE2u
@@ -64,6 +66,8 @@ extern "C" {
 #define NKEY_EVT_BUSY           0x04u
 
 #define NKEY_CIPHER_SUITE_P256_HKDF_AES128GCM 0x01u
+/* CHAN_EXCHANGE commit: DATA = 0x02 || key_verify_tag (16). Activates the pending key. */
+#define NKEY_CHAN_EXCHANGE_CONFIRM 0x02u
 
 #define NKEY_STATUS_OK                    0x00u
 #define NKEY_STATUS_ERR_BAD_PARAM         0x01u

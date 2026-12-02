@@ -41,10 +41,19 @@ bool chan_key_verify_tag(const uint8_t key[CHAN_KEY_LEN], uint8_t tag_out[CHAN_G
 bool chan_key_verify_tag_check(const uint8_t key[CHAN_KEY_LEN], const uint8_t tag[CHAN_GCM_TAG_LEN]);
 
 /*
+ * Activate the pending CHAN_EXCHANGE key when `tag` matches key_verify_tag.
+ * On mismatch the pending slot is wiped and the active key is left unchanged.
+ * Returns 0 on commit, -1 if there is no pending key or the tag does not match.
+ */
+int chan_sec_commit_pending(const uint8_t tag[CHAN_GCM_TAG_LEN]);
+
+/*
  * CHAN_EXCHANGE device side:
  *   host_pub 65B uncompressed, host_nonce 16B
- *   writes key into channel context; fills resp_body 97B (dev_pub||dev_nonce||tag)
+ *   stages chan_key in the pending slot (active key is not replaced)
+ *   fills resp_body 97B (dev_pub||dev_nonce||tag)
  * Returns 0 on success, -1 crypto/param error.
+ * The host must echo key_verify_tag via chan_sec_commit_pending before the key is active.
  */
 int chan_exchange_device(const uint8_t host_pub[65], const uint8_t host_nonce[16],
                          uint8_t resp_body[97]);

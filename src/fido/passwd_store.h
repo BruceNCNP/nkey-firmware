@@ -38,11 +38,11 @@ enum {
     PASSWD_STORE_CRYPTO = 4,
 };
 
+/* Boot calls this once after the flash scan. Password commands retry through passwd_store_ensure. */
 void passwd_store_init(void);
 bool passwd_store_ready(void);
+bool passwd_store_ensure(void);
 uint16_t passwd_store_slot_max(void);
-int passwd_store_public_key(uint8_t q[65]);
-int passwd_store_ecdh(const uint8_t q_host[65], uint8_t shared[32]);
 bool passwd_store_exists(uint16_t slot);
 int passwd_store_put(uint16_t slot, const uint8_t *plain, uint16_t plain_len);
 int passwd_store_get(uint16_t slot, uint8_t *plain, uint16_t plain_max, uint16_t *plain_len);

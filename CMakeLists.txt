@@ -166,6 +166,7 @@ list(APPEND SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/frame64.c
     ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/chan_crypto.c
     ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/proto.c
+    ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/record_xfer.c
     ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/vendor_hid.c
 )
 

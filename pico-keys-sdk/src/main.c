@@ -45,6 +45,8 @@
 #include "mbedtls/sha256.h"
 
 extern int rescue_migrate_keydev(void);
+extern void passwd_store_init(void);
+extern bool passwd_store_ready(void);
 
 app_t apps[16];
 uint8_t num_apps = 0;
@@ -200,12 +202,19 @@ int main(void) {
 
     otp_init();
 
+    /* Phase 1 ends inside low_flash_init: a bad partition table calls reset_usb_boot and does not return. */
     low_flash_init();
 
+    /* Phase 2: journal redo and the file table, then one password-store init, before USB is mounted. */
     file_scan_flash();
 
     if (rescue_migrate_keydev() != PICOKEYS_OK) {
         printf("Device attestation key migration failed\n");
+    }
+
+    passwd_store_init();
+    if (!passwd_store_ready()) {
+        printf("Password store init failed\n");
     }
 
     init_rtc();

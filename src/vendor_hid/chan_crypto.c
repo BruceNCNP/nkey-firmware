@@ -26,10 +26,31 @@
 
 static uint8_t g_chan_key[CHAN_KEY_LEN];
 static bool g_chan_established;
+static uint8_t g_chan_pending[CHAN_KEY_LEN];
+static uint8_t g_chan_pending_tag[CHAN_GCM_TAG_LEN];
+static bool g_chan_pending_valid;
+
+static void clear_pending(void) {
+    mbedtls_platform_zeroize(g_chan_pending, sizeof(g_chan_pending));
+    mbedtls_platform_zeroize(g_chan_pending_tag, sizeof(g_chan_pending_tag));
+    g_chan_pending_valid = false;
+}
 
 void chan_sec_clear(void) {
     mbedtls_platform_zeroize(g_chan_key, sizeof(g_chan_key));
     g_chan_established = false;
+    clear_pending();
+}
+
+int chan_sec_commit_pending(const uint8_t tag[CHAN_GCM_TAG_LEN]) {
+    if (!g_chan_pending_valid || tag == NULL ||
+        memcmp(g_chan_pending_tag, tag, CHAN_GCM_TAG_LEN) != 0) {
+        clear_pending();
+        return -1;
+    }
+    chan_sec_set_key(g_chan_pending);
+    clear_pending();
+    return 0;
 }
 
 void chan_sec_set_key(const uint8_t key[CHAN_KEY_LEN]) {
@@ -254,7 +275,11 @@ int chan_exchange_device(const uint8_t host_pub[65], const uint8_t host_nonce[16
     }
     memcpy(resp_body + 65, dev_nonce, 16);
     memcpy(resp_body + 81, tag, 16);
-    chan_sec_set_key(key);
+    /* Stage only. The active key changes in chan_sec_commit_pending. */
+    clear_pending();
+    memcpy(g_chan_pending, key, CHAN_KEY_LEN);
+    memcpy(g_chan_pending_tag, tag, CHAN_GCM_TAG_LEN);
+    g_chan_pending_valid = true;
     mbedtls_platform_zeroize(key, sizeof(key));
     ret = 0;
 

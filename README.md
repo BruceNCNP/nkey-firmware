@@ -15,6 +15,12 @@ This repository is adapted/forked from [pico-fido](https://github.com/polhenarej
 * **Non-standard FIDO behavior:** Because authorization relies on physical button presses instead of strict FIDO/CTAP specification flows, behavior may deviate from standard FIDO authenticators and strict compliance expectations.
 * **Custom workflows:** Designed to pair with the `nkey` host tooling and custom commands/storage layout implemented in this fork (runtime business via Vendor HID).
 
+### Resident key migration (Deviates from FIDO NON_EXPORTABLE)
+
+* The private Vendor HID commands `RECORD_EXPORT` (`0x0106`) and `RECORD_IMPORT` (`0x0105`) can copy an SSH resident credential, including its signing private key, onto another board.
+* That path is outside standard CTAP. FIDO marks resident credential material `NON_EXPORTABLE`; this product breaks that boundary on purpose so a replacement board can keep the same SSH public key.
+* Standard CTAP makeCredential / getAssertion flows are unchanged and still do not return private keys.
+
 ## Hardware
 
 * **Target platform:** Raspberry Pi **RP2350** (`PICO_BOARD=pico2`, 2 MB flash, 520 KB RAM).

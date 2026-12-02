@@ -20,8 +20,6 @@
 #include "file.h"
 #include "flash.h"
 #include "random.h"
-#include "mbedtls/ecp.h"
-#include "mbedtls/ecdh.h"
 #include "mbedtls/gcm.h"
 #include "mbedtls/hkdf.h"
 #include "mbedtls/md.h"
@@ -42,11 +40,8 @@ _Static_assert((uint16_t)(PASSWD_FID_BASE + PASSWD_SLOT_MAX - 1u) < PASSWD_KEY_F
     "key fid collides with a slot");
 _Static_assert(PASSWD_RECORD_MAX == 548u, "password record size");
 
-static uint8_t dev_priv[32];
-static uint8_t dev_pub[65];
 static uint8_t root_key[PASSWD_KEY_LEN];
 static bool ready;
-static bool key_persist_failed;
 
 static const uint8_t slot_salt[16] = {
     'n', 'k', 'e', 'y', '-', 'p', 'w', '-', 's', 'l', 'o', 't', '-', 's', '1', 0x00
@@ -106,9 +101,6 @@ static int load_or_create_root_key(void) {
     file_t *ef;
     const uint8_t *stored;
 
-    if (key_persist_failed) {
-        return -1;
-    }
     ef = file_search(PASSWD_KEY_FID);
     if (ef != NULL && file_has_data(ef)) {
         if (file_get_size(ef) != PASSWD_KEY_LEN) {
@@ -130,13 +122,14 @@ static int load_or_create_root_key(void) {
         mbedtls_platform_zeroize(root_key, sizeof(root_key));
         return -1;
     }
-    if (file_put_data(ef, CONST_BYTE_ARRAY(root_key, PASSWD_KEY_LEN)) != PICOKEYS_OK) {
+    if (file_put_data(ef, CONST_BYTE_ARRAY(root_key, PASSWD_KEY_LEN)) != PICOKEYS_OK ||
+        !flash_commit_sync(PASSWD_COMMIT_TIMEOUT_MS)) {
         mbedtls_platform_zeroize(root_key, sizeof(root_key));
         return -1;
     }
-    if (!flash_commit_sync(PASSWD_COMMIT_TIMEOUT_MS) || file_get_size(ef) != PASSWD_KEY_LEN ||
-        file_get_data(ef) == NULL) {
-        key_persist_failed = true;
+    stored = file_get_data(ef);
+    if (file_get_size(ef) != PASSWD_KEY_LEN || stored == NULL ||
+        memcmp(stored, root_key, PASSWD_KEY_LEN) != 0) {
         mbedtls_platform_zeroize(root_key, sizeof(root_key));
         return -1;
     }
@@ -205,37 +198,11 @@ static int store_record(uint16_t slot, const uint8_t *rec, uint16_t total) {
 }
 
 void passwd_store_init(void) {
-    mbedtls_ecp_keypair key;
-    size_t olen = 0;
-    int ret;
-
     if (ready) {
         return;
     }
-    mbedtls_platform_zeroize(dev_priv, sizeof(dev_priv));
-    mbedtls_platform_zeroize(dev_pub, sizeof(dev_pub));
     mbedtls_platform_zeroize(root_key, sizeof(root_key));
     if (load_or_create_root_key() != 0) {
-        mbedtls_platform_zeroize(root_key, sizeof(root_key));
-        return;
-    }
-
-    mbedtls_ecp_keypair_init(&key);
-    ret = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, &key, random_fill_iterator, NULL);
-    if (ret == 0) {
-        ret = mbedtls_ecp_point_write_binary(&key.MBEDTLS_PRIVATE(grp), &key.MBEDTLS_PRIVATE(Q),
-            MBEDTLS_ECP_PF_UNCOMPRESSED, &olen, dev_pub, sizeof(dev_pub));
-    }
-    if (ret == 0 && olen == sizeof(dev_pub)) {
-        ret = mbedtls_mpi_write_binary(&key.MBEDTLS_PRIVATE(d), dev_priv, sizeof(dev_priv));
-    }
-    else {
-        ret = -1;
-    }
-    mbedtls_ecp_keypair_free(&key);
-    if (ret != 0) {
-        mbedtls_platform_zeroize(dev_priv, sizeof(dev_priv));
-        mbedtls_platform_zeroize(dev_pub, sizeof(dev_pub));
         mbedtls_platform_zeroize(root_key, sizeof(root_key));
         return;
     }
@@ -246,58 +213,15 @@ bool passwd_store_ready(void) {
     return ready;
 }
 
+bool passwd_store_ensure(void) {
+    if (!ready) {
+        passwd_store_init();
+    }
+    return ready;
+}
+
 uint16_t passwd_store_slot_max(void) {
     return (uint16_t)PASSWD_SLOT_MAX;
-}
-
-int passwd_store_public_key(uint8_t q[65]) {
-    if (!ready) {
-        return PASSWD_STORE_CRYPTO;
-    }
-    memcpy(q, dev_pub, sizeof(dev_pub));
-    return PASSWD_STORE_OK;
-}
-
-int passwd_store_ecdh(const uint8_t q_host[65], uint8_t shared[32]) {
-    if (!ready) {
-        return PASSWD_STORE_CRYPTO;
-    }
-    mbedtls_ecp_keypair ours;
-    mbedtls_ecp_point peer;
-    mbedtls_mpi z;
-    mbedtls_ecp_keypair_init(&ours);
-    mbedtls_ecp_point_init(&peer);
-    mbedtls_mpi_init(&z);
-    int ret = mbedtls_ecp_read_key(MBEDTLS_ECP_DP_SECP256R1, &ours, dev_priv, sizeof(dev_priv));
-    if (ret == 0) {
-        ret = mbedtls_ecp_point_read_binary(&ours.MBEDTLS_PRIVATE(grp), &peer, q_host, 65);
-    }
-    if (ret == 0) {
-        ret = mbedtls_ecp_check_pubkey(&ours.MBEDTLS_PRIVATE(grp), &peer);
-    }
-    if (ret == 0) {
-        ret = mbedtls_ecdh_compute_shared(&ours.MBEDTLS_PRIVATE(grp), &z, &peer,
-            &ours.MBEDTLS_PRIVATE(d), random_fill_iterator, NULL);
-    }
-    if (ret == 0) {
-        ret = mbedtls_mpi_write_binary(&z, shared, 32);
-    }
-    mbedtls_mpi_free(&z);
-    mbedtls_ecp_point_free(&peer);
-    mbedtls_ecp_keypair_free(&ours);
-    if (ret != 0) {
-        mbedtls_platform_zeroize(shared, 32);
-        return PASSWD_STORE_BAD;
-    }
-    uint8_t nonzero = 0;
-    for (size_t i = 0; i < 32; i++) {
-        nonzero |= shared[i];
-    }
-    if (nonzero == 0) {
-        mbedtls_platform_zeroize(shared, 32);
-        return PASSWD_STORE_BAD;
-    }
-    return PASSWD_STORE_OK;
 }
 
 bool passwd_store_exists(uint16_t slot) {

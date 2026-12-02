@@ -7,6 +7,7 @@
 #include "frame64.h"
 #include "proto.h"
 #include "chan_crypto.h"
+#include "record_xfer.h"
 
 #include "picokeys.h"
 #include "usb.h"
@@ -347,7 +348,7 @@ static uint8_t exec_passwd_write(const uint8_t *data, uint16_t len) {
     if (slot >= passwd_store_slot_max() || tlv_len > PASSWD_PLAIN_MAX) {
         return NKEY_STATUS_ERR_BAD_PARAM;
     }
-    if (!passwd_store_ready()) {
+    if (!passwd_store_ensure()) {
         return NKEY_STATUS_ERR_STORAGE;
     }
     vhid_passwd_fields_t fields;
@@ -365,7 +366,7 @@ static uint8_t exec_passwd_delete(const uint8_t *data, uint16_t len) {
     if (slot >= passwd_store_slot_max()) {
         return NKEY_STATUS_ERR_BAD_PARAM;
     }
-    if (!passwd_store_ready()) {
+    if (!passwd_store_ensure()) {
         return NKEY_STATUS_ERR_STORAGE;
     }
     return store_status_passwd(passwd_store_delete(slot));
@@ -380,7 +381,7 @@ static uint8_t exec_passwd_type(const uint8_t *data, uint16_t len) {
     if (slot >= passwd_store_slot_max() || (flags & (uint8_t)~0x01u) != 0) {
         return NKEY_STATUS_ERR_BAD_PARAM;
     }
-    if (!passwd_store_ready()) {
+    if (!passwd_store_ensure()) {
         return NKEY_STATUS_ERR_STORAGE;
     }
     if (!passwd_store_exists(slot)) {
@@ -596,6 +597,15 @@ static void handle_chan_exchange(uint32_t cid, const uint8_t *data, uint16_t dat
     if (is_encrypted) {
         send_resp(cid, NKEY_CMD1_MAINT, NKEY_CMD2_CHAN_EXCHANGE, NKEY_STATUS_ERR_INVALID_STATE,
                   NULL, 0, false);
+        return;
+    }
+    if (data_len == 17u && data != NULL && data[0] == NKEY_CHAN_EXCHANGE_CONFIRM) {
+        if (chan_sec_commit_pending(data + 1) != 0) {
+            send_resp(cid, NKEY_CMD1_MAINT, NKEY_CMD2_CHAN_EXCHANGE, NKEY_STATUS_ERR_CRYPTO, NULL, 0,
+                      false);
+        } else {
+            send_resp(cid, NKEY_CMD1_MAINT, NKEY_CMD2_CHAN_EXCHANGE, NKEY_STATUS_OK, NULL, 0, false);
+        }
         return;
     }
     if (data_len != 82u || data == NULL || data[0] != NKEY_CIPHER_SUITE_P256_HKDF_AES128GCM) {
@@ -851,6 +861,11 @@ static void handle_passwd_list(uint32_t cid, const uint8_t *data, uint16_t data_
     }
     uint8_t offset = data[0];
     uint8_t limit = data[1];
+    if (!passwd_store_ensure()) {
+        send_resp(cid, NKEY_CMD1_PASSWD, NKEY_CMD2_PASSWD_LIST, NKEY_STATUS_ERR_STORAGE,
+                  NULL, 0, false);
+        return;
+    }
     uint16_t slot_max = passwd_store_slot_max();
 
     uint16_t total = 0;
@@ -992,6 +1007,12 @@ static void handle_req(uint32_t cid, const uint8_t *payload, uint16_t len, bool 
     }
     if (req.cmd1 == NKEY_CMD1_MAINT && req.cmd2 == NKEY_CMD2_PHY_WRITE) {
         handle_phy_write(cid, req.data, req.data_len);
+        return;
+    }
+    if (req.cmd1 == NKEY_CMD1_MAINT &&
+        (req.cmd2 == NKEY_CMD2_RECORD_IMPORT || req.cmd2 == NKEY_CMD2_RECORD_EXPORT)) {
+        nkey_record_result_t rr = nkey_record_dispatch(req.cmd2, req.data, req.data_len, is_encrypted);
+        send_resp(cid, req.cmd1, req.cmd2, rr.status, rr.body, rr.body_len, true);
         return;
     }
     if (req.cmd1 == NKEY_CMD1_MAINT && req.cmd2 == NKEY_CMD2_REBOOT) {
@@ -1179,4 +1200,6 @@ void vendor_hid_task(void) {
 
 void vendor_hid_on_usb_reset(void) {
     chan_sec_clear();
+    g_batch_auth_armed = false;
+    g_batch_auth_until_ms = 0;
 }
