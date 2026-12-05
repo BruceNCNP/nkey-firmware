@@ -21,6 +21,7 @@
 #include "byte_array.h"
 #include "index_store.h"
 #include "passwd_store.h"
+#include "ssh_store.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -62,7 +63,8 @@ extern uint8_t ITF_HID_VENDOR;
 #endif
 
 #define VHID_LIST_BODY_MAX (FRAME64_MAX_PAYLOAD - 3u)
-#define VHID_AUTH_PAYLOAD_MAX 520u
+/* SSH_SIGN is user_id(32) + challenge_len(2) + challenge(512). */
+#define VHID_AUTH_PAYLOAD_MAX (SSH_USER_ID_LEN + 2u + SSH_CHALLENGE_MAX)
 
 static uint8_t g_list_body[VHID_LIST_BODY_MAX];
 
@@ -78,7 +80,16 @@ typedef enum {
     VHID_AUTH_PASSWD_WRITE,
     VHID_AUTH_PASSWD_DELETE,
     VHID_AUTH_PASSWD_TYPE,
+    VHID_AUTH_SSH_CREATE,
+    VHID_AUTH_SSH_DELETE,
+    VHID_AUTH_SSH_SIGN,
 } vhid_auth_kind_t;
+
+typedef struct {
+    uint8_t status;
+    uint16_t len;
+    uint8_t data[SSH_SIG_LEN];
+} vhid_exec_t;
 
 typedef struct {
     bool active;
@@ -421,27 +432,20 @@ static uint8_t exec_passwd_type(const uint8_t *data, uint16_t len) {
     return status;
 }
 
-static uint8_t exec_pending_biz(vhid_auth_kind_t kind, const uint8_t *data, uint16_t len) {
-    switch (kind) {
-    case VHID_AUTH_INDEX_PUT:
-        return exec_index_put(data, len);
-    case VHID_AUTH_INDEX_DEL:
-        return exec_index_del(data, len);
-    case VHID_AUTH_PASSWD_WRITE:
-        return exec_passwd_write(data, len);
-    case VHID_AUTH_PASSWD_DELETE:
-        return exec_passwd_delete(data, len);
-    case VHID_AUTH_PASSWD_TYPE:
-        return exec_passwd_type(data, len);
-    default:
-        return NKEY_STATUS_ERR_INTERNAL;
-    }
+static vhid_exec_t exec_status(uint8_t status) {
+    vhid_exec_t out;
+    memset(&out, 0, sizeof(out));
+    out.status = status;
+    return out;
 }
+
+static vhid_exec_t exec_pending_biz(vhid_auth_kind_t kind, const uint8_t *data, uint16_t len);
 
 static bool biz_kind(vhid_auth_kind_t kind) {
     return kind == VHID_AUTH_INDEX_PUT || kind == VHID_AUTH_INDEX_DEL ||
            kind == VHID_AUTH_PASSWD_WRITE || kind == VHID_AUTH_PASSWD_DELETE ||
-           kind == VHID_AUTH_PASSWD_TYPE;
+           kind == VHID_AUTH_PASSWD_TYPE || kind == VHID_AUTH_SSH_CREATE ||
+           kind == VHID_AUTH_SSH_DELETE || kind == VHID_AUTH_SSH_SIGN;
 }
 
 /* Same 16B layout as rescue_select (proto DEV_INFO). */
@@ -525,11 +529,13 @@ static void finish_auth(uint8_t result, uint8_t status) {
                       NULL, 0, false);
 #endif
         } else if (biz_kind(g_auth.kind)) {
-            uint8_t st = exec_pending_biz(g_auth.kind, g_auth.payload, g_auth.payload_len);
-            send_resp(g_auth.host_cid, g_auth.cmd1, g_auth.cmd2, st, NULL, 0, false);
-            if (st == NKEY_STATUS_OK) {
+            vhid_exec_t out = exec_pending_biz(g_auth.kind, g_auth.payload, g_auth.payload_len);
+            send_resp(g_auth.host_cid, g_auth.cmd1, g_auth.cmd2, out.status,
+                      out.len > 0u ? out.data : NULL, out.len, false);
+            if (out.status == NKEY_STATUS_OK) {
                 batch_auth_arm();
             }
+            memset(&out, 0, sizeof(out));
         } else {
             send_resp(g_auth.host_cid, g_auth.cmd1, g_auth.cmd2, NKEY_STATUS_OK, NULL, 0, false);
         }
@@ -562,8 +568,9 @@ static bool begin_biz_auth(uint32_t cid, uint8_t cmd1, uint8_t cmd2, vhid_auth_k
 static void run_biz_or_auth(uint32_t cid, uint8_t cmd1, uint8_t cmd2, vhid_auth_kind_t kind,
                             const uint8_t *data, uint16_t data_len) {
     if (biz_auth_may_skip()) {
-        uint8_t st = exec_pending_biz(kind, data, data_len);
-        send_resp(cid, cmd1, cmd2, st, NULL, 0, false);
+        vhid_exec_t out = exec_pending_biz(kind, data, data_len);
+        send_resp(cid, cmd1, cmd2, out.status, out.len > 0u ? out.data : NULL, out.len, false);
+        memset(&out, 0, sizeof(out));
         return;
     }
     (void)begin_biz_auth(cid, cmd1, cmd2, kind, data, data_len);
@@ -949,6 +956,274 @@ static void handle_passwd_list(uint32_t cid, const uint8_t *data, uint16_t data_
               false);
 }
 
+static bool ssh_text_ok(const uint8_t *p, uint8_t n) {
+    for (uint8_t i = 0; i < n; i++) {
+        if (p[i] <= 0x1fu) {
+            return false;
+        }
+    }
+    return true;
+}
+
+typedef struct {
+    const uint8_t *user_id;
+    const uint8_t *rp_id;
+    uint8_t rp_len;
+    const uint8_t *user_name;
+    uint8_t user_name_len;
+    const uint8_t *display_name;
+    uint8_t display_len;
+} vhid_ssh_tlv_t;
+
+static int parse_ssh_tlv(const uint8_t *tlv, uint16_t len, vhid_ssh_tlv_t *out) {
+    uint16_t pos = 0;
+    memset(out, 0, sizeof(*out));
+    if (tlv == NULL || len > SSH_TLV_MAX) {
+        return -1;
+    }
+    for (uint8_t tag = 0x01u; tag <= 0x04u; tag++) {
+        uint8_t field_len;
+        const uint8_t *value;
+        if ((uint16_t)(pos + 2u) > len || tlv[pos] != tag) {
+            return -1;
+        }
+        field_len = tlv[pos + 1];
+        pos = (uint16_t)(pos + 2u);
+        if ((uint16_t)(pos + field_len) > len) {
+            return -1;
+        }
+        value = tlv + pos;
+        if (tag == 0x01u) {
+            if (field_len != SSH_USER_ID_LEN) {
+                return -1;
+            }
+            out->user_id = value;
+        } else if (tag == 0x02u) {
+            if (field_len < 1u || field_len > SSH_RP_ID_MAX || !ssh_text_ok(value, field_len)) {
+                return -1;
+            }
+            out->rp_id = value;
+            out->rp_len = field_len;
+        } else if (tag == 0x03u) {
+            if (field_len > SSH_USER_NAME_MAX || !ssh_text_ok(value, field_len)) {
+                return -1;
+            }
+            out->user_name = value;
+            out->user_name_len = field_len;
+        } else {
+            if (field_len > SSH_DISPLAY_MAX || !ssh_text_ok(value, field_len)) {
+                return -1;
+            }
+            out->display_name = value;
+            out->display_len = field_len;
+        }
+        pos = (uint16_t)(pos + field_len);
+    }
+    if (pos != len || out->user_id == NULL) {
+        return -1;
+    }
+    return 0;
+}
+
+static uint8_t store_status_ssh(int rc) {
+    if (rc == SSH_STORE_OK) {
+        return NKEY_STATUS_OK;
+    }
+    if (rc == SSH_STORE_EXISTS) {
+        return NKEY_STATUS_ERR_BAD_PARAM;
+    }
+    if (rc == SSH_STORE_CRYPTO) {
+        return NKEY_STATUS_ERR_CRYPTO;
+    }
+    if (rc == SSH_STORE_NOT_FOUND || rc == SSH_STORE_FULL || rc == SSH_STORE_BAD) {
+        return NKEY_STATUS_ERR_STORAGE;
+    }
+    return NKEY_STATUS_ERR_BAD_PARAM;
+}
+
+static vhid_exec_t exec_ssh_create(const uint8_t *data, uint16_t len) {
+    vhid_ssh_tlv_t fields;
+    uint8_t pubkey[SSH_PUBKEY_LEN];
+    vhid_exec_t out;
+    int rc;
+    memset(&out, 0, sizeof(out));
+    if (data == NULL || len < 3u || (data[0] & (uint8_t)~0x01u) != 0u) {
+        out.status = NKEY_STATUS_ERR_BAD_PARAM;
+        return out;
+    }
+    if (parse_ssh_tlv(data + 1, (uint16_t)(len - 1u), &fields) != 0) {
+        out.status = NKEY_STATUS_ERR_BAD_PARAM;
+        return out;
+    }
+    rc = ssh_store_create((data[0] & 0x01u) != 0u, fields.user_id, fields.rp_id, fields.rp_len,
+                          fields.user_name, fields.user_name_len, fields.display_name,
+                          fields.display_len, pubkey);
+    out.status = store_status_ssh(rc);
+    if (out.status == NKEY_STATUS_OK) {
+        memcpy(out.data, fields.user_id, SSH_USER_ID_LEN);
+        memcpy(out.data + SSH_USER_ID_LEN, pubkey, SSH_PUBKEY_LEN);
+        out.len = (uint16_t)(SSH_USER_ID_LEN + SSH_PUBKEY_LEN);
+    }
+    memset(pubkey, 0, sizeof(pubkey));
+    return out;
+}
+
+static vhid_exec_t exec_ssh_delete(const uint8_t *data, uint16_t len) {
+    vhid_exec_t out;
+    memset(&out, 0, sizeof(out));
+    if (data == NULL || len != SSH_USER_ID_LEN) {
+        out.status = NKEY_STATUS_ERR_BAD_PARAM;
+        return out;
+    }
+    out.status = store_status_ssh(ssh_store_delete(data));
+    return out;
+}
+
+static vhid_exec_t exec_ssh_sign(const uint8_t *data, uint16_t len) {
+    vhid_exec_t out;
+    uint16_t challenge_len;
+    memset(&out, 0, sizeof(out));
+    if (data == NULL || len < SSH_USER_ID_LEN + 2u) {
+        out.status = NKEY_STATUS_ERR_BAD_PARAM;
+        return out;
+    }
+    challenge_len = (uint16_t)(((uint16_t)data[SSH_USER_ID_LEN] << 8) | data[SSH_USER_ID_LEN + 1u]);
+    if (challenge_len < 1u || challenge_len > SSH_CHALLENGE_MAX ||
+        (uint32_t)len != (uint32_t)SSH_USER_ID_LEN + 2u + challenge_len) {
+        out.status = NKEY_STATUS_ERR_BAD_PARAM;
+        return out;
+    }
+    out.status = store_status_ssh(ssh_store_sign(data, data + SSH_USER_ID_LEN + 2u, challenge_len,
+                                                 out.data));
+    if (out.status == NKEY_STATUS_OK) {
+        out.len = SSH_SIG_LEN;
+    } else {
+        memset(out.data, 0, sizeof(out.data));
+    }
+    return out;
+}
+
+static vhid_exec_t exec_pending_biz(vhid_auth_kind_t kind, const uint8_t *data, uint16_t len) {
+    switch (kind) {
+    case VHID_AUTH_INDEX_PUT:
+        return exec_status(exec_index_put(data, len));
+    case VHID_AUTH_INDEX_DEL:
+        return exec_status(exec_index_del(data, len));
+    case VHID_AUTH_PASSWD_WRITE:
+        return exec_status(exec_passwd_write(data, len));
+    case VHID_AUTH_PASSWD_DELETE:
+        return exec_status(exec_passwd_delete(data, len));
+    case VHID_AUTH_PASSWD_TYPE:
+        return exec_status(exec_passwd_type(data, len));
+    case VHID_AUTH_SSH_CREATE:
+        return exec_ssh_create(data, len);
+    case VHID_AUTH_SSH_DELETE:
+        return exec_ssh_delete(data, len);
+    case VHID_AUTH_SSH_SIGN:
+        return exec_ssh_sign(data, len);
+    default:
+        return exec_status(NKEY_STATUS_ERR_INTERNAL);
+    }
+}
+
+static void handle_ssh_list(uint32_t cid, const uint8_t *data, uint16_t data_len) {
+    uint8_t offset;
+    uint8_t limit;
+    uint16_t total = 0;
+    uint16_t slot = 0;
+    uint16_t pos;
+    uint16_t seen = 0;
+    uint8_t count = 0;
+    ssh_public_t item;
+    if (data == NULL || data_len < 2u) {
+        send_resp(cid, NKEY_CMD1_SSH, NKEY_CMD2_SSH_LIST, NKEY_STATUS_ERR_BAD_PARAM, NULL, 0,
+                  false);
+        return;
+    }
+    offset = data[0];
+    limit = data[1];
+    for (;;) {
+        int rc = ssh_store_next(slot, &slot, &item);
+        if (rc == SSH_STORE_NOT_FOUND) {
+            break;
+        }
+        if (rc != SSH_STORE_OK) {
+            send_resp(cid, NKEY_CMD1_SSH, NKEY_CMD2_SSH_LIST, store_status_ssh(rc), NULL, 0, false);
+            return;
+        }
+        if (total < 255u) {
+            total++;
+        }
+        slot = (uint16_t)(slot + 1u);
+    }
+    pos = 2;
+    g_list_body[0] = (uint8_t)total;
+    g_list_body[1] = 0;
+    if (limit == 0u || offset >= total) {
+        send_resp(cid, NKEY_CMD1_SSH, NKEY_CMD2_SSH_LIST, NKEY_STATUS_OK, g_list_body, 2, false);
+        return;
+    }
+    slot = 0;
+    for (;;) {
+        uint16_t entry_len;
+        int rc = ssh_store_next(slot, &slot, &item);
+        if (rc == SSH_STORE_NOT_FOUND) {
+            break;
+        }
+        if (rc != SSH_STORE_OK) {
+            send_resp(cid, NKEY_CMD1_SSH, NKEY_CMD2_SSH_LIST, store_status_ssh(rc), NULL, 0, false);
+            return;
+        }
+        if (seen < offset) {
+            seen++;
+            slot = (uint16_t)(slot + 1u);
+            continue;
+        }
+        if (count >= limit) {
+            break;
+        }
+        entry_len = (uint16_t)(SSH_USER_ID_LEN + SSH_PUBKEY_LEN + 1u + item.rp_len + 1u +
+                               item.user_name_len + 1u + item.display_len);
+        if (entry_len > SSH_LIST_ENTRY_MAX) {
+            send_resp(cid, NKEY_CMD1_SSH, NKEY_CMD2_SSH_LIST, NKEY_STATUS_ERR_BAD_PARAM, NULL, 0,
+                      false);
+            return;
+        }
+        if ((uint32_t)pos + entry_len > VHID_LIST_BODY_MAX) {
+            if (count == 0u) {
+                send_resp(cid, NKEY_CMD1_SSH, NKEY_CMD2_SSH_LIST, NKEY_STATUS_ERR_STORAGE, NULL, 0,
+                          false);
+                return;
+            }
+            break;
+        }
+        memcpy(g_list_body + pos, item.user_id, SSH_USER_ID_LEN);
+        pos = (uint16_t)(pos + SSH_USER_ID_LEN);
+        memcpy(g_list_body + pos, item.pubkey, SSH_PUBKEY_LEN);
+        pos = (uint16_t)(pos + SSH_PUBKEY_LEN);
+        g_list_body[pos++] = item.rp_len;
+        if (item.rp_len > 0u) {
+            memcpy(g_list_body + pos, item.rp_id, item.rp_len);
+            pos = (uint16_t)(pos + item.rp_len);
+        }
+        g_list_body[pos++] = item.user_name_len;
+        if (item.user_name_len > 0u) {
+            memcpy(g_list_body + pos, item.user_name, item.user_name_len);
+            pos = (uint16_t)(pos + item.user_name_len);
+        }
+        g_list_body[pos++] = item.display_len;
+        if (item.display_len > 0u) {
+            memcpy(g_list_body + pos, item.display_name, item.display_len);
+            pos = (uint16_t)(pos + item.display_len);
+        }
+        count++;
+        seen++;
+        slot = (uint16_t)(slot + 1u);
+    }
+    g_list_body[1] = count;
+    send_resp(cid, NKEY_CMD1_SSH, NKEY_CMD2_SSH_LIST, NKEY_STATUS_OK, g_list_body, pos, false);
+}
+
 static void handle_reboot(uint32_t cid, const uint8_t *data, uint16_t data_len) {
     if (data_len != 1u || data == NULL) {
         send_resp(cid, NKEY_CMD1_MAINT, NKEY_CMD2_REBOOT, NKEY_STATUS_ERR_BAD_PARAM, NULL, 0,
@@ -973,11 +1248,6 @@ static void handle_req(uint32_t cid, const uint8_t *payload, uint16_t len, bool 
     nkey_req_t req;
     if (!nkey_proto_parse_req(payload, len, &req)) {
         send_resp(cid, 0, 0, NKEY_STATUS_ERR_BAD_PARAM, (const uint8_t *)"short", 5, false);
-        return;
-    }
-
-    if (req.cmd1 == NKEY_CMD1_SSH) {
-        send_resp(cid, req.cmd1, req.cmd2, NKEY_STATUS_ERR_UNSUPPORTED_CMD, NULL, 0, false);
         return;
     }
 
@@ -1087,6 +1357,23 @@ static void handle_req(uint32_t cid, const uint8_t *payload, uint16_t len, bool 
     }
     if (req.cmd1 == NKEY_CMD1_PASSWD && req.cmd2 == NKEY_CMD2_PASSWD_LIST) {
         handle_passwd_list(cid, req.data, req.data_len);
+        return;
+    }
+
+    if (req.cmd1 == NKEY_CMD1_SSH && req.cmd2 == NKEY_CMD2_SSH_CREATE) {
+        run_biz_or_auth(cid, req.cmd1, req.cmd2, VHID_AUTH_SSH_CREATE, req.data, req.data_len);
+        return;
+    }
+    if (req.cmd1 == NKEY_CMD1_SSH && req.cmd2 == NKEY_CMD2_SSH_DELETE) {
+        run_biz_or_auth(cid, req.cmd1, req.cmd2, VHID_AUTH_SSH_DELETE, req.data, req.data_len);
+        return;
+    }
+    if (req.cmd1 == NKEY_CMD1_SSH && req.cmd2 == NKEY_CMD2_SSH_SIGN) {
+        run_biz_or_auth(cid, req.cmd1, req.cmd2, VHID_AUTH_SSH_SIGN, req.data, req.data_len);
+        return;
+    }
+    if (req.cmd1 == NKEY_CMD1_SSH && req.cmd2 == NKEY_CMD2_SSH_LIST) {
+        handle_ssh_list(cid, req.data, req.data_len);
         return;
     }
 

@@ -114,6 +114,32 @@ endif()
 
 picokeys_sync_dep(mbedtls_dep "${MBEDTLS_ORIGIN}" "${MBEDTLS_REF}" "${MBEDTLS_PATH}")
 
+# Fetched mbedtls is not in git. Re-apply after a refetch. The check is
+# idempotent: a tree that already contains the hunk is left alone.
+if(ENABLE_EDDSA AND EXISTS "${MBEDTLS_PATH}/library/ecp.c")
+    set(_ed25519_seed_patch "${CMAKE_CURRENT_LIST_DIR}/../patches/mbedtls-ed25519-seed-len.patch")
+    execute_process(
+        COMMAND git apply --reverse --check --unsafe-paths "${_ed25519_seed_patch}"
+        WORKING_DIRECTORY "${MBEDTLS_PATH}"
+        RESULT_VARIABLE _ed25519_seed_applied
+        OUTPUT_QUIET
+        ERROR_QUIET
+    )
+    if(NOT _ed25519_seed_applied EQUAL 0)
+        execute_process(
+            COMMAND git apply --unsafe-paths "${_ed25519_seed_patch}"
+            WORKING_DIRECTORY "${MBEDTLS_PATH}"
+            RESULT_VARIABLE _ed25519_seed_apply
+            OUTPUT_VARIABLE _ed25519_seed_out
+            ERROR_VARIABLE _ed25519_seed_err
+        )
+        if(NOT _ed25519_seed_apply EQUAL 0)
+            message(FATAL_ERROR "Ed25519 seed-length patch failed\n${_ed25519_seed_out}\n${_ed25519_seed_err}")
+        endif()
+        message(STATUS "[deps] mbedtls: applied Ed25519 seed-length patch")
+    endif()
+endif()
+
 if(USB_ITF_HID)
     picokeys_sync_dep(tinycbor_dep "${PICOKEYS_TINYCBOR_REPO}" "${PICOKEYS_TINYCBOR_REF}" "${TINYCBOR_PATH}")
 endif()

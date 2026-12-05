@@ -1,0 +1,14 @@
+diff --git a/library/ecp.c b/library/ecp.c
+--- a/library/ecp.c
++++ b/library/ecp.c
+@@ -3921,6 +3921,9 @@ static int mbedtls_ecp_expand_ed25519(const mbedtls_mpi *d,
+     int ret = 0;
+ 
+-    if (mbedtls_mpi_size(d) != 32) {
++    /* An Ed25519 seed is 32 bytes. MPI drops leading zero bytes, so a seed
++     * whose top byte is 0 has mbedtls_mpi_size() < 32. Reject only values
++     * that do not fit; write_binary_le zero-pads the rest. */
++    if (mbedtls_mpi_size(d) > 32) {
+         return MBEDTLS_ERR_ECP_INVALID_KEY;
+     }
+ 

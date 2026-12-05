@@ -48,6 +48,12 @@ extern "C" {
 #define NKEY_CMD2_PASSWD_TYPE   0x03u
 #define NKEY_CMD2_PASSWD_LIST   0x04u
 
+/* CMD1_SSH (0x12) */
+#define NKEY_CMD2_SSH_CREATE    0x01u
+#define NKEY_CMD2_SSH_DELETE    0x02u
+#define NKEY_CMD2_SSH_SIGN      0x03u
+#define NKEY_CMD2_SSH_LIST      0x04u
+
 /* Shared wire limits (same names as nkey-core Rust). */
 #define INDEX_LIST_ENTRY_MAX    510u
 #define PASSWD_NAME_MAX         255u
@@ -55,6 +61,16 @@ extern "C" {
 #define PASSWD_LIST_ENTRY_MAX   521u
 #define BATCH_AUTH_WINDOW_MS    3000u
 #define PASSWD_PLAIN_MAX        512u
+#define SSH_SLOT_MAX            255u
+#define SSH_USER_ID_LEN         32u
+#define SSH_PUBKEY_LEN          32u
+#define SSH_SIG_LEN             64u
+#define SSH_CHALLENGE_MAX       512u
+#define SSH_RP_ID_MAX           64u
+#define SSH_USER_NAME_MAX       64u
+#define SSH_DISPLAY_MAX         128u
+#define SSH_LIST_ENTRY_MAX      323u
+#define SSH_TLV_MAX             298u
 
 #define NKEY_CMD2_DIAG_LED      0x01u
 #define NKEY_CMD2_DIAG_BUTTON   0x02u
