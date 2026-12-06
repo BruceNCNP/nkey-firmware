@@ -132,6 +132,19 @@ static bool journal_pending = false, journal_finalize_pending = false;
 static uintptr_t pending_journal_addr;
 #endif
 
+/* Set while low_flash_task owns the flash mutex, including across USB yields. */
+static volatile bool flash_task_active;
+
+/* Device builds override this to run the USB stack between sector erases.
+ * A multi-sector commit otherwise holds IRQs off long enough for Windows to
+ * drop a Vendor HID read (ERROR_DEVICE_NOT_CONNECTED / 0x0000048F).
+ * noinline: this file must emit a real call so the strong definition wins. */
+#if defined(__GNUC__)
+__attribute__((weak, noinline))
+#endif
+void low_flash_yield(void) {
+}
+
 #define FLASH_SECTOR(x) ((x) & -FLASH_SECTOR_SIZE)
 
 #if defined(PICO_PLATFORM) || defined(ESP_PLATFORM)
@@ -190,32 +203,41 @@ static int flash_op_finish(flash_excl_t *ex) {
 static int do_flash_op_erase(uintptr_t addr) {
     flash_excl_t ex;
     if (!flash_begin_exclusive(&ex)) {
+        low_flash_yield();
         return PICOKEYS_ERR_NO_MEMORY;
     }
     flash_op_irq_enter(&ex);
     flash_range_erase(addr - XIP_BASE, FLASH_SECTOR_SIZE);
-    return flash_op_finish(&ex);
+    int ret = flash_op_finish(&ex);
+    low_flash_yield();
+    return ret;
 }
 
 static int do_flash_op_program(uintptr_t addr, const uint8_t *data, size_t size) {
     flash_excl_t ex;
     if (!flash_begin_exclusive(&ex)) {
+        low_flash_yield();
         return PICOKEYS_ERR_NO_MEMORY;
     }
     flash_op_irq_enter(&ex);
     flash_range_program(addr - XIP_BASE, data, size);
-    return flash_op_finish(&ex);
+    int ret = flash_op_finish(&ex);
+    low_flash_yield();
+    return ret;
 }
 
 static int do_flash_op_erase_program(uintptr_t addr, const uint8_t *data, size_t size) {
     flash_excl_t ex;
     if (!flash_begin_exclusive(&ex)) {
+        low_flash_yield();
         return PICOKEYS_ERR_NO_MEMORY;
     }
     flash_op_irq_enter(&ex);
     flash_range_erase(addr - XIP_BASE, FLASH_SECTOR_SIZE);
     flash_range_program(addr - XIP_BASE, data, size);
-    return flash_op_finish(&ex);
+    int ret = flash_op_finish(&ex);
+    low_flash_yield();
+    return ret;
 }
 
 static int journal_mark_done(void) {
@@ -239,7 +261,11 @@ void low_flash_task(void) {
 #ifdef ESP_PLATFORM
     bool flash_updated = false;
 #endif
+    if (flash_task_active) {
+        return;
+    }
     if (mutex_try_enter(&mtx_flash, NULL) == true) {
+        flash_task_active = true;
         /* Vendor HID never starts core 1. Commit anyway while it is still in reset. */
         bool can_commit = locked_out;
 #if defined(PICO_PLATFORM)
@@ -404,6 +430,7 @@ void low_flash_task(void) {
 #if defined(PICO_PLATFORM) || defined(ESP_PLATFORM)
         out:
 #endif
+        flash_task_active = false;
         mutex_exit(&mtx_flash);
     }
 }
@@ -659,6 +686,11 @@ void low_flash_init_core1(void) {
 }
 
 void low_flash_commit(void) {
+    /* Nested from a USB yield while this task holds the mutex. */
+    if (flash_task_active) {
+        flash_available = true;
+        return;
+    }
     mutex_enter_blocking(&mtx_flash);
     flash_available = true;
     mutex_exit(&mtx_flash);

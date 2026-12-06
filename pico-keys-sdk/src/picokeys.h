@@ -63,6 +63,8 @@
 extern int picokey_init(void);
 
 extern void low_flash_init_core1(void);
+/* Optional USB service between flash sector erases. Strong override may replace a weak stub. */
+extern void low_flash_yield(void);
 
 static inline uint16_t make_uint16_be(uint8_t b1, uint8_t b2) {
     return (b1 << 8) | b2;

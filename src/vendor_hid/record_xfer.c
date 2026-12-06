@@ -470,6 +470,10 @@ static int find_ssh(const uint8_t user_id[32], ssh_hit_t *hit) {
             credential_free(&cred);
             continue;
         }
+        if (!cred.rpId.present || cred.rpId.len != 4u || memcmp(cred.rpId.data, "ssh:", 4) != 0) {
+            credential_free(&cred);
+            continue;
+        }
         if (user_id_match(&cred.userId, user_id)) {
             matches++;
             if (matches == 1u) {
@@ -624,6 +628,10 @@ static uint8_t import_ssh(const uint8_t *data, uint16_t len) {
     int rc;
     memset(parsed, 0, sizeof(*parsed));
     if (decode_ssh_plain(data, len, parsed) != 0) {
+        wipe_hit(parsed);
+        return NKEY_STATUS_ERR_BAD_PARAM;
+    }
+    if (parsed->rp_len != 4u || memcmp(parsed->rp, "ssh:", 4) != 0) {
         wipe_hit(parsed);
         return NKEY_STATUS_ERR_BAD_PARAM;
     }

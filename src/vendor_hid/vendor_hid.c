@@ -21,7 +21,9 @@
 #include "byte_array.h"
 #include "index_store.h"
 #include "passwd_store.h"
-#include "ssh_store.h"
+#include "ssh_resident.h"
+#include "fido.h"
+#include "files.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -112,6 +114,24 @@ static uint32_t g_batch_auth_until_ms;
 static bool g_reboot_pending;
 static uint32_t g_reboot_after_ms;
 
+/* Complete Vendor HID messages are queued here and run from vendor_hid_task,
+ * outside TinyUSB's callback. A command that commits flash can then service
+ * USB between sector erases without re-entering tud_task. */
+static bool g_in_hid_cb;
+static bool g_in_flash_yield;
+
+typedef struct {
+    bool pending;
+    bool encrypted;
+    uint32_t cid;
+    uint16_t len;
+    uint8_t data[FRAME64_MAX_PAYLOAD];
+} vhid_deferred_t;
+
+static vhid_deferred_t g_def;
+static uint8_t g_exec[FRAME64_MAX_PAYLOAD];
+static uint8_t g_plain[FRAME64_MAX_PAYLOAD];
+
 #define VHID_TX_CAP 32u
 static uint8_t g_tx_frames[VHID_TX_CAP][FRAME64_SIZE];
 static size_t g_tx_head;
@@ -128,6 +148,31 @@ static uint32_t alloc_dev_cid(void) {
 
 static size_t tx_count(void) {
     return (g_tx_tail + VHID_TX_CAP - g_tx_head) % VHID_TX_CAP;
+}
+
+static void flush_tx(void) {
+#ifndef ENABLE_EMULATION
+    if (ITF_HID_VENDOR != ITF_INVALID && g_tx_head != g_tx_tail) {
+        if (tud_hid_n_ready(ITF_HID_VENDOR)) {
+            if (tud_hid_n_report(ITF_HID_VENDOR, 0, g_tx_frames[g_tx_head], FRAME64_SIZE)) {
+                g_tx_head = (g_tx_head + 1u) % VHID_TX_CAP;
+            }
+        }
+    }
+#endif
+}
+
+/* Called between flash sector operations. Must not touch the flash journal. */
+void low_flash_yield(void) {
+#ifndef ENABLE_EMULATION
+    if (g_in_hid_cb || g_in_flash_yield) {
+        return;
+    }
+    g_in_flash_yield = true;
+    tud_task();
+    flush_tx();
+    g_in_flash_yield = false;
+#endif
 }
 
 static void queue_encoded(uint32_t cid, const uint8_t *payload, uint16_t len, uint8_t flags) {
@@ -570,6 +615,9 @@ static void run_biz_or_auth(uint32_t cid, uint8_t cmd1, uint8_t cmd2, vhid_auth_
     if (biz_auth_may_skip()) {
         vhid_exec_t out = exec_pending_biz(kind, data, data_len);
         send_resp(cid, cmd1, cmd2, out.status, out.len > 0u ? out.data : NULL, out.len, false);
+        if (out.status == NKEY_STATUS_OK) {
+            batch_auth_arm();
+        }
         memset(&out, 0, sizeof(out));
         return;
     }
@@ -656,6 +704,14 @@ static void handle_chan_close(uint32_t cid, bool is_encrypted) {
     }
     chan_sec_clear();
     send_resp(cid, NKEY_CMD1_MAINT, NKEY_CMD2_CHAN_CLOSE, NKEY_STATUS_OK, NULL, 0, false);
+}
+
+/* Runs before MAINT_OPEN. Does not touch the maintenance window. */
+static void handle_fido_prep(uint32_t cid) {
+    if (ef_keydev == NULL) {
+        init_fido();
+    }
+    send_resp(cid, NKEY_CMD1_MAINT, NKEY_CMD2_FIDO_PREP, NKEY_STATUS_OK, NULL, 0, false);
 }
 
 static void handle_maint_open(uint32_t cid) {
@@ -1026,16 +1082,19 @@ static int parse_ssh_tlv(const uint8_t *tlv, uint16_t len, vhid_ssh_tlv_t *out) 
 }
 
 static uint8_t store_status_ssh(int rc) {
-    if (rc == SSH_STORE_OK) {
+    if (rc == SSH_RES_OK) {
         return NKEY_STATUS_OK;
     }
-    if (rc == SSH_STORE_EXISTS) {
+    if (rc == SSH_RES_EXISTS || rc == SSH_RES_BAD_PARAM || rc == SSH_RES_AMBIGUOUS) {
         return NKEY_STATUS_ERR_BAD_PARAM;
     }
-    if (rc == SSH_STORE_CRYPTO) {
+    if (rc == SSH_RES_CRYPTO) {
         return NKEY_STATUS_ERR_CRYPTO;
     }
-    if (rc == SSH_STORE_NOT_FOUND || rc == SSH_STORE_FULL || rc == SSH_STORE_BAD) {
+    if (rc == SSH_RES_LOCKED) {
+        return NKEY_STATUS_ERR_INVALID_STATE;
+    }
+    if (rc == SSH_RES_NOT_FOUND || rc == SSH_RES_FULL || rc == SSH_RES_STORAGE) {
         return NKEY_STATUS_ERR_STORAGE;
     }
     return NKEY_STATUS_ERR_BAD_PARAM;
@@ -1046,6 +1105,7 @@ static vhid_exec_t exec_ssh_create(const uint8_t *data, uint16_t len) {
     uint8_t pubkey[SSH_PUBKEY_LEN];
     vhid_exec_t out;
     int rc;
+    int detail = 0;
     memset(&out, 0, sizeof(out));
     if (data == NULL || len < 3u || (data[0] & (uint8_t)~0x01u) != 0u) {
         out.status = NKEY_STATUS_ERR_BAD_PARAM;
@@ -1055,10 +1115,16 @@ static vhid_exec_t exec_ssh_create(const uint8_t *data, uint16_t len) {
         out.status = NKEY_STATUS_ERR_BAD_PARAM;
         return out;
     }
-    rc = ssh_store_create((data[0] & 0x01u) != 0u, fields.user_id, fields.rp_id, fields.rp_len,
+    rc = ssh_resident_create((data[0] & 0x01u) != 0u, fields.user_id, fields.rp_id, fields.rp_len,
                           fields.user_name, fields.user_name_len, fields.display_name,
-                          fields.display_len, pubkey);
+                          fields.display_len, pubkey, &detail);
     out.status = store_status_ssh(rc);
+    if (out.status != NKEY_STATUS_OK && detail != 0) {
+        uint16_t bits = (uint16_t)(int16_t)detail;
+        out.data[0] = (uint8_t)(bits >> 8);
+        out.data[1] = (uint8_t)bits;
+        out.len = 2;
+    }
     if (out.status == NKEY_STATUS_OK) {
         memcpy(out.data, fields.user_id, SSH_USER_ID_LEN);
         memcpy(out.data + SSH_USER_ID_LEN, pubkey, SSH_PUBKEY_LEN);
@@ -1075,7 +1141,7 @@ static vhid_exec_t exec_ssh_delete(const uint8_t *data, uint16_t len) {
         out.status = NKEY_STATUS_ERR_BAD_PARAM;
         return out;
     }
-    out.status = store_status_ssh(ssh_store_delete(data));
+    out.status = store_status_ssh(ssh_resident_delete(data));
     return out;
 }
 
@@ -1093,7 +1159,7 @@ static vhid_exec_t exec_ssh_sign(const uint8_t *data, uint16_t len) {
         out.status = NKEY_STATUS_ERR_BAD_PARAM;
         return out;
     }
-    out.status = store_status_ssh(ssh_store_sign(data, data + SSH_USER_ID_LEN + 2u, challenge_len,
+    out.status = store_status_ssh(ssh_resident_sign(data, data + SSH_USER_ID_LEN + 2u, challenge_len,
                                                  out.data));
     if (out.status == NKEY_STATUS_OK) {
         out.len = SSH_SIG_LEN;
@@ -1143,11 +1209,11 @@ static void handle_ssh_list(uint32_t cid, const uint8_t *data, uint16_t data_len
     offset = data[0];
     limit = data[1];
     for (;;) {
-        int rc = ssh_store_next(slot, &slot, &item);
-        if (rc == SSH_STORE_NOT_FOUND) {
+        int rc = ssh_resident_next(slot, &slot, &item);
+        if (rc == SSH_RES_NOT_FOUND) {
             break;
         }
-        if (rc != SSH_STORE_OK) {
+        if (rc != SSH_RES_OK) {
             send_resp(cid, NKEY_CMD1_SSH, NKEY_CMD2_SSH_LIST, store_status_ssh(rc), NULL, 0, false);
             return;
         }
@@ -1166,11 +1232,11 @@ static void handle_ssh_list(uint32_t cid, const uint8_t *data, uint16_t data_len
     slot = 0;
     for (;;) {
         uint16_t entry_len;
-        int rc = ssh_store_next(slot, &slot, &item);
-        if (rc == SSH_STORE_NOT_FOUND) {
+        int rc = ssh_resident_next(slot, &slot, &item);
+        if (rc == SSH_RES_NOT_FOUND) {
             break;
         }
-        if (rc != SSH_STORE_OK) {
+        if (rc != SSH_RES_OK) {
             send_resp(cid, NKEY_CMD1_SSH, NKEY_CMD2_SSH_LIST, store_status_ssh(rc), NULL, 0, false);
             return;
         }
@@ -1257,6 +1323,14 @@ static void handle_req(uint32_t cid, const uint8_t *payload, uint16_t len, bool 
             return;
         }
         handle_maint_open(cid);
+        return;
+    }
+    if (req.cmd1 == NKEY_CMD1_MAINT && req.cmd2 == NKEY_CMD2_FIDO_PREP) {
+        if (req.data_len != 0u) {
+            send_resp(cid, req.cmd1, req.cmd2, NKEY_STATUS_ERR_BAD_PARAM, NULL, 0, false);
+            return;
+        }
+        handle_fido_prep(cid);
         return;
     }
     if (req.cmd1 == NKEY_CMD1_MAINT && req.cmd2 == NKEY_CMD2_MAINT_CLOSE) {
@@ -1412,14 +1486,46 @@ void vendor_hid_init(void) {
     g_reboot_pending = false;
     g_reboot_after_ms = 0;
     g_tx_head = g_tx_tail = 0;
+    g_def.pending = false;
+    g_in_hid_cb = false;
+    g_in_flash_yield = false;
 }
 
 bool vendor_hid_auth_pending(void) {
     return g_auth.active;
 }
 
+static void dispatch_deferred(void) {
+    uint32_t cid;
+    uint16_t len;
+    bool encrypted;
+
+    if (!g_def.pending || g_auth.active) {
+        return;
+    }
+    cid = g_def.cid;
+    len = g_def.len;
+    encrypted = g_def.encrypted;
+    if (len > 0u) {
+        memcpy(g_exec, g_def.data, len);
+    }
+    g_def.pending = false;
+    if (encrypted) {
+        uint16_t plen = chan_decrypt(cid, g_exec, len, g_plain, sizeof(g_plain));
+        if (plen == 0u) {
+            send_crypto_fail(cid);
+            return;
+        }
+        handle_req(cid, g_plain, plen, true);
+    } else {
+        handle_req(cid, g_exec, len, false);
+    }
+}
+
 void vendor_hid_on_report(const uint8_t *report, uint16_t len) {
+    g_in_hid_cb = true;
     if (report == NULL || len < FRAME64_SIZE) {
+        g_in_hid_cb = false;
         return;
     }
     uint8_t frame[FRAME64_SIZE];
@@ -1431,26 +1537,25 @@ void vendor_hid_on_report(const uint8_t *report, uint16_t len) {
             cancel_button = true;
             finish_auth(0x02, NKEY_STATUS_ERR_AUTH_CANCELED);
         }
+        g_in_hid_cb = false;
         return;
     }
-    if (ev.kind == FRAME64_EVT_MESSAGE) {
-        if (ev.is_encrypted) {
-            uint8_t plain[FRAME64_MAX_PAYLOAD];
-            uint16_t plen = chan_decrypt(ev.cid, ev.data, ev.len, plain, sizeof(plain));
-            if (plen == 0) {
-                send_crypto_fail(ev.cid);
-                return;
-            }
-            handle_req(ev.cid, plain, plen, true);
-        } else {
-            handle_req(ev.cid, ev.data, ev.len, false);
+    if (ev.kind == FRAME64_EVT_MESSAGE && !g_def.pending && ev.len <= FRAME64_MAX_PAYLOAD) {
+        g_def.pending = true;
+        g_def.encrypted = ev.is_encrypted;
+        g_def.cid = ev.cid;
+        g_def.len = ev.len;
+        if (ev.len > 0u && ev.data != NULL) {
+            memcpy(g_def.data, ev.data, ev.len);
         }
     }
+    g_in_hid_cb = false;
 }
 
 void vendor_hid_task(void) {
     frame64_rx_tick(&g_rx, board_millis());
     sync_maint_edge();
+    dispatch_deferred();
 
     if (g_auth.active) {
         uint32_t now = board_millis();
@@ -1467,15 +1572,7 @@ void vendor_hid_task(void) {
         }
     }
 
-#ifndef ENABLE_EMULATION
-    if (ITF_HID_VENDOR != ITF_INVALID && g_tx_head != g_tx_tail) {
-        if (tud_hid_n_ready(ITF_HID_VENDOR)) {
-            if (tud_hid_n_report(ITF_HID_VENDOR, 0, g_tx_frames[g_tx_head], FRAME64_SIZE)) {
-                g_tx_head = (g_tx_head + 1u) % VHID_TX_CAP;
-            }
-        }
-    }
-#endif
+    flush_tx();
 
 #if defined(PICO_PLATFORM)
     if (g_reboot_pending && tx_count() == 0u &&
@@ -1489,4 +1586,5 @@ void vendor_hid_on_usb_reset(void) {
     chan_sec_clear();
     g_batch_auth_armed = false;
     g_batch_auth_until_ms = 0;
+    g_def.pending = false;
 }

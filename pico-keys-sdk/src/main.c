@@ -47,8 +47,6 @@
 extern int rescue_migrate_keydev(void);
 extern void passwd_store_init(void);
 extern bool passwd_store_ready(void);
-extern void ssh_store_init(void);
-extern bool ssh_store_ready(void);
 
 app_t apps[16];
 uint8_t num_apps = 0;
@@ -218,11 +216,6 @@ int main(void) {
     if (!passwd_store_ready()) {
         printf("Password store init failed\n");
     }
-    ssh_store_init();
-    if (!ssh_store_ready()) {
-        printf("SSH store init failed\n");
-    }
-
     init_rtc();
 
 #ifndef ENABLE_EMULATION

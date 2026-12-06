@@ -105,6 +105,11 @@ void *cbor_thread(void *arg) {
     while (1) {
         uint32_t m;
         queue_remove_blocking(&usb_to_card_q, &m);
+        /* Same leftover button events as apdu_thread. Do not parse the last
+         * CTAP command again when one of them arrives. */
+        if (m == EV_BUTTON_PRESSED || m == EV_BUTTON_TIMEOUT || m == EV_BUTTON_CANCELLED) {
+            continue;
+        }
         uint32_t flag = m + 1;
         if (m != EV_CMD_AVAILABLE) {
             queue_add_blocking(&card_to_usb_q, &flag);

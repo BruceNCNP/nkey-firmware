@@ -33,6 +33,8 @@ extern "C" {
 #define NKEY_CMD2_PHY_WRITE     0x04u
 #define NKEY_CMD2_RECORD_IMPORT 0x05u
 #define NKEY_CMD2_RECORD_EXPORT 0x06u
+/* Bind the FIDO device seed before a maintenance window. No button. */
+#define NKEY_CMD2_FIDO_PREP     0x07u
 #define NKEY_CMD2_CHAN_STATUS     0xE0u
 #define NKEY_CMD2_CHAN_EXCHANGE   0xE1u
 #define NKEY_CMD2_CHAN_CHALLENGE  0xE2u

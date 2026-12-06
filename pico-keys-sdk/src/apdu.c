@@ -309,6 +309,12 @@ void *apdu_thread(void *arg) {
     while (1) {
         uint32_t m = 0;
         queue_remove_blocking(&usb_to_card_q, &m);
+        /* Vendor HID finishes a button press without taking these events.
+         * Running the current APDU for one of them sends that response again
+         * on the next PC/SC command. */
+        if (m == EV_BUTTON_PRESSED || m == EV_BUTTON_TIMEOUT || m == EV_BUTTON_CANCELLED) {
+            continue;
+        }
         uint32_t flag = m + 1;
         if (m != EV_CMD_AVAILABLE) {
             queue_add_blocking(&card_to_usb_q, &flag);

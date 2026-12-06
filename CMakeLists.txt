@@ -161,7 +161,7 @@ list(APPEND SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/management.c
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/maintenance.c
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/passwd_store.c
-    ${CMAKE_CURRENT_LIST_DIR}/src/fido/ssh_store.c
+    ${CMAKE_CURRENT_LIST_DIR}/src/fido/ssh_resident.c
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/index_store.c
     ${CMAKE_CURRENT_LIST_DIR}/src/fido/defs.c
     ${CMAKE_CURRENT_LIST_DIR}/src/vendor_hid/frame64.c

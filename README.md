@@ -17,6 +17,7 @@ This repository is adapted/forked from [pico-fido](https://github.com/polhenarej
 
 ### Resident key migration (Deviates from FIDO NON_EXPORTABLE)
 
+* `SSH_CREATE` (`0x1201`) writes that same kind of resident record (`rpId` `ssh:`), including the signing private key. `0x1202` through `0x1204` read it. Username, host, and alias stay in the index store.
 * The private Vendor HID commands `RECORD_EXPORT` (`0x0106`) and `RECORD_IMPORT` (`0x0105`) can copy an SSH resident credential, including its signing private key, onto another board.
 * That path is outside standard CTAP. FIDO marks resident credential material `NON_EXPORTABLE`; this product breaks that boundary on purpose so a replacement board can keep the same SSH public key.
 * Standard CTAP makeCredential / getAssertion flows are unchanged and still do not return private keys.
