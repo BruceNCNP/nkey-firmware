@@ -39,7 +39,7 @@ Licensed under the **GNU Affero General Public License v3.0** (`AGPL-3.0`). See 
 | `src/fido/` | FIDO / authenticator and credential store firmware sources |
 | `pico-keys-sdk/` | Vendored USB, storage, crypto, and board support SDK |
 | `cmake/` | CMake helpers for build patch and firmware naming |
-| `scripts/` | Notes for retired PC/SC helpers; see [scripts/README.md](scripts/README.md) |
+| `scripts/` | Windows Vendor HID debug CLI (`nkey_mgr.py`); see USB Debug Scripts |
 | `tests/` | Firmware tests |
 | `workflows/` | CI workflow snippets |
 | `CMakeLists.txt` | Top-level CMake build configuration |
@@ -59,11 +59,43 @@ ninja -C build
 
 ## USB Debug Scripts
 
-Former PC/SC `mgr.*.py` / `conf.py` helpers are **retired** (custom passwd/index applets and rescue PHY INS are no longer dispatched). Credential and PHY debug now uses Vendor HID via the monorepo companion CLI `nkey-mgr`. See [scripts/README.md](scripts/README.md).
+Python helpers that talk to a running nkey board over the custom Vendor HID
+interface (usage page `0xFF00`, 64-byte reports). They use the Win32 HID API
+and `bcrypt.dll` only: no third-party packages, and no tools outside this
+firmware tree.
 
-Example (from the parent monorepo that vendors this firmware):
+Plug in the board, then run them from the firmware repository root.
 
 ```sh
-cargo run -p nkey-core --bin nkey-mgr -- list
-cargo run -p nkey-core --bin nkey-mgr -- phy show
+python scripts/nkey_mgr.py --help
+python scripts/nkey_mgr.py list
+python scripts/nkey_mgr.py list passwd
+python scripts/nkey_mgr.py list ssh
+python scripts/nkey_mgr.py add passwd 'secret' github work
+python scripts/nkey_mgr.py add ssh root@192.168.1.1 mybox
+python scripts/nkey_mgr.py del <record_id_hex>
+python scripts/nkey_mgr.py phy show
+python scripts/nkey_mgr.py phy write --led-gpio 16 --brightness 128 --led-order grb
+```
+
+`list` reads the credential index. `list passwd` and `list ssh` read those
+stores. `add` and `del` update the store and the matching index row. `phy write`
+reads the PHY record, replaces only the tags you pass, and writes the whole
+record back.
+
+`add`, `del`, and `phy write` wait for the button (the script prints
+`press the button`). A second business command issued within the firmware's
+short batch window does not ask again. `add passwd` opens the encrypted
+Vendor HID channel first; the password itself is sent only inside that channel.
+
+`add ssh root@192.168.1.1 mybox` stores user `root`, host `192.168.1.1`, and
+label `mybox`. The resident key's relying party on the wire is the fixed
+`ssh:` value the firmware accepts.
+
+`del` takes the 64-hex record id printed by `list`.
+
+Offline checks, with no board:
+
+```sh
+python scripts/nkey_mgr.py --self-test
 ```
