@@ -3,7 +3,7 @@
 Open-source USB hardware security key and local credential store firmware designed for **RP2350** microcontrollers, featuring physical button confirmation for password entry and SSH authorization.
 
 * **Project Website & Demo:** [https://brucencnp.com/nkey/](https://brucencnp.com/nkey/)
-* **Project Status:** Early prototype / pre-release preview. Firmware and companion host applications are under active development and not yet generally released.
+* **Project Status:** pre-release preview
 
 ## Origin & Non-Standard Authorization Behavior
 
@@ -13,7 +13,6 @@ This repository is adapted/forked from [pico-fido](https://github.com/polhenarej
 
 * **Button-only authorization:** All user presence and authorization checks in this firmware are replaced by physical button confirmation rather than standard FIDO PIN/biometric/protocol-mandated user verification flows.
 * **Non-standard FIDO behavior:** Because authorization relies on physical button presses instead of strict FIDO/CTAP specification flows, behavior may deviate from standard FIDO authenticators and strict compliance expectations.
-* **Custom workflows:** Designed to pair with the `nkey` host tooling and custom commands/storage layout implemented in this fork (runtime business via Vendor HID).
 
 ### Resident key migration (Deviates from FIDO NON_EXPORTABLE)
 

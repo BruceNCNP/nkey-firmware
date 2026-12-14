@@ -1,6 +1,5 @@
 /*
  * Custom Vendor HID Frame64 transport (pure byte-stream).
- * Spec: dev.design/custom_vendor_hid.frame.md
  *
  * This layer does not parse CMD1/CMD2/STATUS/EVT. Encryption is applied to the
  * reassembled wire buffer by the channel crypto helpers (chan_crypto.*).

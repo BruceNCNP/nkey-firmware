@@ -1,6 +1,5 @@
 /*
  * nKey Vendor HID business protocol (CMD1/CMD2).
- * Spec: dev.design/custom_vendor_hid.proto.md
  */
 
 #ifndef NKEY_VENDOR_HID_PROTO_H
@@ -56,7 +55,7 @@ extern "C" {
 #define NKEY_CMD2_SSH_SIGN      0x03u
 #define NKEY_CMD2_SSH_LIST      0x04u
 
-/* Shared wire limits (same names as nkey-core Rust). */
+/* Shared wire limits. */
 #define INDEX_LIST_ENTRY_MAX    510u
 #define PASSWD_NAME_MAX         255u
 #define PASSWD_DISPLAY_MAX      255u

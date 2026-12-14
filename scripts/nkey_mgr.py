@@ -1,8 +1,5 @@
 """Vendor HID test CLI for the nkey firmware.
 
-Talks to a plugged-in board from this directory. Does not call cargo or any
-package outside the firmware tree. Run from the firmware repository root:
-
     python scripts/nkey_mgr.py --help
 """
 

@@ -1,6 +1,5 @@
 /*
  * Custom Vendor HID Frame64 transport.
- * Spec: dev.design/custom_vendor_hid.frame.md
  */
 
 #include "frame64.h"

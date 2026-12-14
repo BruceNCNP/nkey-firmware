@@ -1,6 +1,5 @@
 /*
  * Frame64 unit tests — Custom Vendor HID transport.
- * Spec: dev.design/custom_vendor_hid.frame.md §6
  */
 
 #include "frame64.h"
